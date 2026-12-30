@@ -2,8 +2,7 @@ export const APP_VERSION = '1.0.0';
 export const APP_BUILD = 100;
 export const APP_CHANNEL = 'stable';
 
-export const DEFAULT_GITHUB_REPO: string =
-  (import.meta.env.VITE_GITHUB_REPO as string | undefined)?.trim() || '';
+export const DEFAULT_GITHUB_REPO = '';
 
 export interface VersionManifest {
   version: string;

@@ -98,13 +98,12 @@ jobs:
               let cfg = fs.readFileSync("src/config/version.ts", "utf8");
               cfg = cfg.replace(/export const APP_VERSION = .*?;/, `export const APP_VERSION = '\''${process.env.VER}'\'';`);
               cfg = cfg.replace(/export const APP_BUILD = .*?;/, `export const APP_BUILD = ${process.env.BUILD};`);
+              cfg = cfg.replace(/export const DEFAULT_GITHUB_REPO = .*?;/, `export const DEFAULT_GITHUB_REPO = '\''${process.env.REPO}'\'';`);
               fs.writeFileSync("src/config/version.ts", cfg);
             }
           '
 
       - name: Install web dependencies and build dist/
-        env:
-          VITE_GITHUB_REPO: ${{ github.repository }}
         run: |
           npm install
           npm run build
