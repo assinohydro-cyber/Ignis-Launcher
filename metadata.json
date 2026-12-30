@@ -1,0 +1,6 @@
+{
+  "name": "Ignis Launcher",
+  "description": "Custom 1280x720 Android car head-unit launcher featuring a Toyota Camry display, interactive glass half-globe navigation dome, automotive menu strip, PT2313 audio DSP, and local MP3 auto-start playback.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

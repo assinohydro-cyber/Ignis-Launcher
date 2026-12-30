@@ -1,0 +1,1050 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Clock,
+  Compass,
+  Gauge,
+  Music2,
+  Pause,
+  Phone,
+  Play,
+  Radio,
+  Settings,
+  SlidersHorizontal,
+  Thermometer,
+  Volume2,
+} from 'lucide-react';
+import {
+  CAR_PHOTO_SRC,
+  DEFAULT_DSP,
+  DEFAULT_GLOBE_RENDER,
+  DEFAULT_PREFS,
+  DEFAULT_RADIO_PRESETS,
+  DspSettings,
+  GpsSnapshot,
+  LauncherPreferences,
+  LauncherTab,
+  NavProvider,
+  RadioPreset,
+  StoredTrack,
+} from './types/launcher';
+import { audioEngine } from './utils/audioEngine';
+import {
+  deleteStoredTrack,
+  getTrackBlob,
+  listStoredTracks,
+  saveTrackFile,
+} from './utils/mp3Store';
+import { ActiveRoute } from './utils/navRoutes';
+import { LeftMenuRail } from './components/LeftMenuRail';
+import { SnowGlobeNav } from './components/SnowGlobeNav';
+import { AudioBottomBar } from './components/AudioBottomBar';
+import { NavView } from './components/NavView';
+import { MusicView } from './components/MusicView';
+import { PhoneView, RadioView } from './components/RadioPhoneView';
+import { EqView, SettingsView } from './components/EqSettingsView';
+import { AppsView } from './components/AppsView';
+import { IgnisBootScreen } from './components/IgnisBootScreen';
+import {
+  UpdateState,
+  checkForLauncherUpdate,
+  consumeJustUpdatedNotice,
+  createInitialUpdateState,
+} from './utils/autoUpdater';
+
+const PREFS_KEY = 'camry-210178-prefs-v1';
+const DSP_KEY = 'camry-210178-dsp-v1';
+const RADIO_KEY = 'camry-210178-radio-v1';
+
+function loadJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return { ...fallback, ...JSON.parse(raw) };
+  } catch {
+    return fallback;
+  }
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<LauncherTab | 'apps'>('home');
+  const [prefs, setPrefs] = useState<LauncherPreferences>(() => {
+    const loaded = loadJson(PREFS_KEY, DEFAULT_PREFS);
+    return {
+      ...loaded,
+      globeRender: {
+        ...DEFAULT_GLOBE_RENDER,
+        ...(loaded.globeRender || {}),
+      },
+    };
+  });
+  const [dsp, setDsp] = useState<DspSettings>(() => loadJson(DSP_KEY, DEFAULT_DSP));
+  const [radioPresets, setRadioPresets] = useState<RadioPreset[]>(() => {
+    try {
+      const raw = localStorage.getItem(RADIO_KEY);
+      if (!raw) return DEFAULT_RADIO_PRESETS;
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_RADIO_PRESETS;
+    } catch {
+      return DEFAULT_RADIO_PRESETS;
+    }
+  });
+
+  // Live clock + drive session start
+  const [now, setNow] = useState(() => new Date());
+  const sessionStartRef = useRef<number>(Date.now());
+
+  // GPS + AGPS snapshot
+  const [gps, setGps] = useState<GpsSnapshot>({
+    lat: 25.2854,
+    lng: 51.531,
+    heading: 18,
+    speedKmh: 0,
+    accuracy: null,
+    source: 'default',
+    error: null,
+  });
+  const [activeRoute, setActiveRoute] = useState<ActiveRoute | null>(null);
+  const [isNavigating, setIsNavigating] = useState(false);
+  const [navProgress, setNavProgress] = useState(0);
+
+  // Local device MP3 state
+  const [tracks, setTracks] = useState<StoredTrack[]>([]);
+  const [currentTrackId, setCurrentTrackId] = useState<string | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [muted, setMuted] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [bootBanner, setBootBanner] = useState(true);
+  const [carGlow, setCarGlow] = useState(true);
+  const [driveMode, setDriveMode] = useState<'SPORT' | 'NORMAL' | 'ECO'>('SPORT');
+  const [outsideTempC, setOutsideTempC] = useState<number | null>(null);
+  const [tripResetKey, setTripResetKey] = useState(0);
+  const [toast, setToast] = useState<string | null>(null);
+  const [carImageFailed, setCarImageFailed] = useState(false);
+  const [updateState, setUpdateState] = useState<UpdateState>(createInitialUpdateState);
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const objectUrlRef = useRef<string | null>(null);
+  const initialBootTriedRef = useRef(false);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((prev) => (prev === msg ? null : prev));
+    }, 2800);
+  }, []);
+
+  // Persist settings
+  useEffect(() => {
+    try {
+      localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [prefs]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(DSP_KEY, JSON.stringify(dsp));
+    } catch {
+      // Ignore storage errors
+    }
+    audioEngine.applyDsp({ ...dsp, volume: muted ? 0 : dsp.volume });
+  }, [dsp, muted]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(RADIO_KEY, JSON.stringify(radioPresets));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [radioPresets]);
+
+  // Clock tick
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Fetch real live outside ambient temperature for current GPS coordinates (falls back cleanly to "—" offline)
+  useEffect(() => {
+    const controller = new AbortController();
+    const fetchTemp = async () => {
+      try {
+        const res = await fetch(
+          `https://api.open-meteo.com/v1/forecast?latitude=${gps.lat.toFixed(4)}&longitude=${gps.lng.toFixed(4)}&current=temperature_2m`,
+          { signal: controller.signal }
+        );
+        if (!res.ok) return;
+        const data = (await res.json()) as { current?: { temperature_2m?: number } };
+        if (typeof data?.current?.temperature_2m === 'number') {
+          setOutsideTempC(data.current.temperature_2m);
+        }
+      } catch {
+        // Stay silently on "—" when offline or blocked
+      }
+    };
+    void fetchTemp();
+    const interval = window.setInterval(() => void fetchTemp(), 10 * 60 * 1000);
+    return () => {
+      controller.abort();
+      window.clearInterval(interval);
+    };
+  }, [gps.lat, gps.lng]);
+
+  // Automatic zero-click GitHub release & version updater
+  const runUpdateCheck = useCallback(
+    async (manual = false) => {
+      if (!manual && !prefs.autoUpdateEnabled) return;
+      setUpdateState((prev) => ({ ...prev, status: 'checking', error: null }));
+      const next = await checkForLauncherUpdate({
+        githubRepo: prefs.githubRepo,
+        autoApply: prefs.autoUpdateEnabled || manual,
+        onApplying: (nextVersion) => {
+          showToast(`Updating Ignis Launcher to v${nextVersion}…`);
+        },
+      });
+      setUpdateState(next);
+      if (manual && next.status === 'up-to-date') {
+        showToast(`Ignis Launcher v${next.currentVersion} is up to date`);
+      } else if (manual && next.status === 'offline') {
+        showToast('Offline · Will update automatically when online');
+      }
+    },
+    [prefs.autoUpdateEnabled, prefs.githubRepo, showToast]
+  );
+
+  useEffect(() => {
+    const justUpdated = consumeJustUpdatedNotice();
+    if (justUpdated) {
+      showToast(`Ignis Launcher updated to v${justUpdated}`);
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    if (!prefs.autoUpdateEnabled) return;
+    const bootCheck = window.setTimeout(() => {
+      void runUpdateCheck(false);
+    }, 6500);
+    const interval = window.setInterval(() => {
+      void runUpdateCheck(false);
+    }, 15 * 60 * 1000);
+    const onOnline = () => void runUpdateCheck(false);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void runUpdateCheck(false);
+      }
+    };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearTimeout(bootCheck);
+      window.clearInterval(interval);
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [prefs.autoUpdateEnabled, runUpdateCheck]);
+
+  // Request live GPS geolocation
+  const requestGps = useCallback(() => {
+    if (!('geolocation' in navigator)) {
+      setGps((prev) => ({ ...prev, error: 'Geolocation not supported on this browser' }));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setGps({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          heading: Number.isFinite(pos.coords.heading) ? pos.coords.heading : 0,
+          speedKmh:
+            pos.coords.speed && pos.coords.speed > 0
+              ? Math.round(pos.coords.speed * 3.6)
+              : 0,
+          accuracy: pos.coords.accuracy,
+          source: 'gps',
+          error: null,
+        });
+        showToast('GPS location locked');
+      },
+      () => {
+        setGps((prev) => ({
+          ...prev,
+          error: 'GPS permission off · Using Doha default map',
+        }));
+      },
+      { enableHighAccuracy: true, timeout: 6000, maximumAge: 15000 }
+    );
+  }, [showToast]);
+
+  // Gentle passive GPS watch on compatible Android head units
+  useEffect(() => {
+    if (!('geolocation' in navigator)) return;
+    let watchId: number | null = null;
+    try {
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          setGps({
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            heading: Number.isFinite(pos.coords.heading) ? pos.coords.heading : 0,
+            speedKmh:
+              pos.coords.speed && pos.coords.speed > 0
+                ? Math.round(pos.coords.speed * 3.6)
+                : 0,
+            accuracy: pos.coords.accuracy,
+            source: 'gps',
+            error: null,
+          });
+        },
+        () => {
+          // Stay silently on Doha default map until user presses Locate
+        },
+        { enableHighAccuracy: true, maximumAge: 20000, timeout: 10000 }
+      );
+    } catch {
+      // Ignore geolocation restriction
+    }
+    return () => {
+      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+    };
+  }, []);
+
+  // Load and play a stored track from IndexedDB
+  const loadAndPlayTrack = useCallback(
+    async (trackId: string, shouldPlay = true): Promise<boolean> => {
+      const el = audioRef.current;
+      if (!el) return false;
+      const blob = await getTrackBlob(trackId);
+      if (!blob) return false;
+
+      if (objectUrlRef.current) {
+        URL.revokeObjectURL(objectUrlRef.current);
+        objectUrlRef.current = null;
+      }
+
+      const url = URL.createObjectURL(blob);
+      objectUrlRef.current = url;
+      el.src = url;
+      el.load();
+      setCurrentTrackId(trackId);
+      setCurrentTime(0);
+
+      audioEngine.attachElement(el, { ...dsp, volume: muted ? 0 : dsp.volume });
+
+      if (!shouldPlay) return true;
+
+      try {
+        await audioEngine.resumeContext();
+        await el.play();
+        setIsPlaying(true);
+        setAutoplayBlocked(false);
+        return true;
+      } catch {
+        setIsPlaying(false);
+        setAutoplayBlocked(true);
+        return false;
+      }
+    },
+    [dsp, muted]
+  );
+
+  // Initial load of persisted device MP3s + auto-start on boot
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const stored = await listStoredTracks();
+      if (!active) return;
+      setTracks(stored);
+
+      if (stored.length > 0 && !initialBootTriedRef.current) {
+        initialBootTriedRef.current = true;
+        const targetId =
+          prefs.startupTrackId && stored.some((t) => t.id === prefs.startupTrackId)
+            ? prefs.startupTrackId
+            : stored[0].id;
+        await loadAndPlayTrack(targetId, prefs.autoPlayOnStart);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Cleanup blob URL on unmount
+  useEffect(() => {
+    return () => {
+      if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
+    };
+  }, []);
+
+  const handleImportFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList).filter(
+      (f) =>
+        f.type.startsWith('audio/') ||
+        /\.(mp3|m4a|wav|ogg|flac|aac)$/i.test(f.name)
+    );
+    if (files.length === 0) {
+      showToast('Please select an MP3 or audio file');
+      return;
+    }
+
+    const added: StoredTrack[] = [];
+    for (const file of files) {
+      try {
+        const meta = await saveTrackFile(file);
+        added.push(meta);
+      } catch {
+        // Skip unreadable file
+      }
+    }
+
+    if (added.length === 0) return;
+
+    const updated = await listStoredTracks();
+    setTracks(updated);
+
+    if (!currentTrackId) {
+      await loadAndPlayTrack(added[0].id, true);
+      if (!prefs.startupTrackId) {
+        setPrefs((p) => ({ ...p, startupTrackId: added[0].id }));
+      }
+    }
+
+    showToast(
+      added.length === 1
+        ? `Saved "${added[0].name}" to device`
+        : `Saved ${added.length} MP3 tracks to device`
+    );
+  };
+
+  const currentTrack = tracks.find((t) => t.id === currentTrackId) || null;
+
+  const handleTogglePlay = async () => {
+    const el = audioRef.current;
+    if (!currentTrack) {
+      if (tracks.length > 0) {
+        await loadAndPlayTrack(tracks[0].id, true);
+      } else {
+        await audioEngine.playStartupChime(muted ? 0 : dsp.volume);
+        fileInputRef.current?.click();
+      }
+      return;
+    }
+    if (!el) return;
+
+    if (el.paused) {
+      try {
+        audioEngine.attachElement(el, { ...dsp, volume: muted ? 0 : dsp.volume });
+        await audioEngine.resumeContext();
+        await el.play();
+        setIsPlaying(true);
+        setAutoplayBlocked(false);
+      } catch {
+        showToast('Tap again to enable audio');
+      }
+    } else {
+      el.pause();
+      setIsPlaying(false);
+    }
+  };
+
+  const handleSelectTrack = async (track: StoredTrack) => {
+    if (track.id === currentTrackId) {
+      await handleTogglePlay();
+      return;
+    }
+    await loadAndPlayTrack(track.id, true);
+  };
+
+  const handleStepTrack = async (dir: -1 | 1) => {
+    if (tracks.length === 0) return;
+    const idx = tracks.findIndex((t) => t.id === currentTrackId);
+    const nextIdx =
+      idx === -1 ? 0 : (idx + dir + tracks.length) % tracks.length;
+    await loadAndPlayTrack(tracks[nextIdx].id, true);
+  };
+
+  const handleDeleteTrack = async (id: string) => {
+    await deleteStoredTrack(id);
+    const remaining = await listStoredTracks();
+    setTracks(remaining);
+    if (currentTrackId === id) {
+      audioRef.current?.pause();
+      setIsPlaying(false);
+      setCurrentTrackId(null);
+      setCurrentTime(0);
+      setDuration(0);
+    }
+    if (prefs.startupTrackId === id) {
+      setPrefs((p) => ({
+        ...p,
+        startupTrackId: remaining[0]?.id || null,
+      }));
+    }
+    showToast('Track removed');
+  };
+
+  const handleSeek = (time: number) => {
+    const el = audioRef.current;
+    if (!el) return;
+    el.currentTime = time;
+    setCurrentTime(time);
+  };
+
+  const handleStartNavigation = useCallback(
+    (route: ActiveRoute) => {
+      setActiveRoute(route);
+      setIsNavigating(true);
+      setNavProgress(0);
+      showToast(`3D route to ${route.label} active in globe`);
+    },
+    [showToast]
+  );
+
+  const handleStopNavigation = useCallback(() => {
+    setIsNavigating(false);
+    setNavProgress(0);
+    showToast('Navigation stopped');
+  }, [showToast]);
+
+  const handleLaunchExternalNav = (provider?: NavProvider, customQuery?: string) => {
+    const target = provider || prefs.navProvider;
+    const dest = customQuery || activeRoute?.query || activeRoute?.label || null;
+    const encoded = dest ? encodeURIComponent(dest) : '';
+
+    if (target === 'waze') {
+      const url = dest
+        ? `https://waze.com/ul?q=${encoded}&navigate=yes`
+        : `https://waze.com/ul?ll=${gps.lat},${gps.lng}&navigate=yes`;
+      window.location.href = url;
+      showToast('Opening Waze navigation');
+      return;
+    }
+
+    if (target === 'osmand') {
+      const url = `geo:${gps.lat},${gps.lng}${dest ? `?q=${encoded}` : ''}`;
+      window.location.href = url;
+      showToast('Opening OsmAnd / device maps');
+      return;
+    }
+
+    const gmapsUrl = dest
+      ? `https://www.google.com/maps/dir/?api=1&destination=${encoded}`
+      : `https://www.google.com/maps/@${gps.lat},${gps.lng},14z`;
+    window.open(gmapsUrl, '_blank', 'noopener,noreferrer');
+    showToast('Opening Google Maps');
+  };
+
+  // Replay car ignition sequence + play stored startup MP3 (or chime)
+  const triggerCarStartSequence = async () => {
+    setActiveTab('home');
+    setBootBanner(true);
+
+    const startupId =
+      prefs.startupTrackId && tracks.some((t) => t.id === prefs.startupTrackId)
+        ? prefs.startupTrackId
+        : tracks[0]?.id;
+
+    if (startupId && prefs.autoPlayOnStart) {
+      await loadAndPlayTrack(startupId, true);
+    } else if (prefs.playChimeIfNoMp3) {
+      await audioEngine.playStartupChime(muted ? 0 : dsp.volume);
+    }
+  };
+
+  const handleBootComplete = useCallback(() => {
+    setBootBanner(false);
+  }, []);
+
+  const handleBootInteract = useCallback(() => {
+    if (autoplayBlocked && currentTrackId) {
+      void loadAndPlayTrack(currentTrackId, true);
+    }
+  }, [autoplayBlocked, currentTrackId, loadAndPlayTrack]);
+
+  const formattedTime = now.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  const formattedDate = now.toLocaleDateString([], {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+  const driveMinutes = Math.max(
+    0,
+    Math.floor((now.getTime() - sessionStartRef.current) / 60000) + tripResetKey * 0
+  );
+
+  const handleResetTripTimer = () => {
+    sessionStartRef.current = Date.now();
+    setTripResetKey((k) => k + 1);
+    showToast('Drive time reset');
+  };
+
+  const cycleDriveMode = () => {
+    setDriveMode((prev) =>
+      prev === 'SPORT' ? 'NORMAL' : prev === 'NORMAL' ? 'ECO' : 'SPORT'
+    );
+  };
+
+  const displayCarSrc = prefs.customCarImage || CAR_PHOTO_SRC;
+
+  return (
+    <div className="camry-studio-canvas relative w-full h-full overflow-hidden text-[#f0f2f5] flex flex-col md:flex-row">
+      {/* Persistent audio element hooked to PT2313 Web Audio DSP */}
+      <audio
+        ref={audioRef}
+        preload="auto"
+        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
+        onEnded={() => {
+          void handleStepTrack(1);
+        }}
+        onPlay={() => setIsPlaying(true)}
+        onPause={() => setIsPlaying(false)}
+      />
+
+      {/* Hidden local device MP3 file picker */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files) {
+            void handleImportFiles(e.target.files);
+          }
+          e.target.value = '';
+        }}
+      />
+
+      {/* Seamless borderless left car menu rail */}
+      <LeftMenuRail
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        onToggleGlow={() => setCarGlow((g) => !g)}
+        onTriggerStartSequence={() => void triggerCarStartSequence()}
+        isPlaying={isPlaying}
+      />
+
+      {/* Main cockpit area right of left rail */}
+      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden pb-[64px] md:pb-0">
+        {/* Main viewport content */}
+        <main className="relative flex-1 min-h-0 overflow-hidden">
+          {activeTab === 'home' && (
+            <div className="relative h-full w-full px-3 pt-4 pb-6 lg:pr-5 lg:pl-2 lg:py-4 flex flex-col lg:grid lg:grid-cols-12 gap-4 lg:gap-5 overflow-y-auto lg:overflow-hidden cockpit-scroll animate-cockpit-in">
+              {/* Soft studio floor sheen behind Camry matching reference photo */}
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none hidden lg:block camry-floor-band absolute inset-x-0 bottom-0 h-[44%] transition-opacity duration-500 ${
+                  carGlow ? 'opacity-100' : 'opacity-40'
+                }`}
+              />
+
+              {/* Browser autoplay gesture helper only shown if browser paused startup MP3 */}
+              {autoplayBlocked && currentTrack && (
+                <button
+                  type="button"
+                  onClick={() => void handleTogglePlay()}
+                  className="absolute top-3 left-2 z-30 inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-[#dfe3e8] text-[#15171b] text-xs font-semibold cursor-pointer shadow-lg"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>Tap to start {currentTrack.name}</span>
+                </button>
+              )}
+
+              {/* Center Stage: Drive mode chip + Date/Time top → Camry middle → Drive Time | Outside | Speed bottom */}
+              <div className="relative lg:col-span-8 flex flex-col justify-between items-center shrink-0 lg:h-full py-1 lg:py-2 gap-3 lg:gap-0">
+                {/* Top row: subtle mode indicator left matching photo + Date & slightly larger Time centered */}
+                <div className="relative w-full flex items-center justify-center shrink-0 pt-1">
+                  <button
+                    type="button"
+                    onClick={cycleDriveMode}
+                    title="Cycle drive mode"
+                    className="hidden sm:inline-flex items-center gap-1.5 absolute left-2 top-2 px-2 py-1 rounded-full text-[11px] font-medium tracking-[0.14em] uppercase text-white/45 hover:text-white/85 transition-colors cursor-pointer"
+                  >
+                    <Gauge className="w-3.5 h-3.5" />
+                    <span>{driveMode}</span>
+                  </button>
+
+                  <div className="flex flex-col items-center justify-center text-center">
+                    <div className="text-[11px] lg:text-[12px] font-medium tracking-[0.22em] uppercase text-white/45">
+                      {formattedDate}
+                    </div>
+                    <div className="font-display text-[38px] lg:text-[46px] font-medium leading-[1.08] tracking-[0.04em] text-[#f0f2f5] tabular-nums mt-1">
+                      {formattedTime}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Middle: Seamless White Toyota Camry photo on matte charcoal horizon */}
+                <div className="relative w-full lg:flex-1 flex items-center justify-center min-h-[180px] lg:max-h-[430px] px-1 lg:px-2">
+                  {/* Soft ambient overhead key light fading into charcoal */}
+                  <div
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute inset-x-[8%] top-[10%] bottom-[16%] rounded-full transition-opacity duration-500 ${
+                      carGlow ? 'opacity-100' : 'opacity-20'
+                    }`}
+                    style={{
+                      background:
+                        'radial-gradient(ellipse at 50% 52%, rgba(220,226,235,0.08) 0%, rgba(160,170,185,0.02) 48%, transparent 74%)',
+                    }}
+                  />
+
+                  {/* Subtle grounded tire shadow ellipse beneath Camry */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-[14%] w-[68%] max-w-[540px] h-[28px] rounded-full"
+                    style={{
+                      background:
+                        'radial-gradient(ellipse at center, rgba(0,0,0,0.62) 0%, rgba(0,0,0,0.22) 52%, transparent 76%)',
+                    }}
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => setCarGlow((g) => !g)}
+                    aria-label="Toggle studio light under car"
+                    className="relative w-full max-w-[680px] flex items-center justify-center cursor-pointer group focus-visible:outline-none"
+                  >
+                    {!carImageFailed ? (
+                      <img
+                        src={displayCarSrc}
+                        alt="Toyota Camry Qatar plate 210178"
+                        referrerPolicy="no-referrer"
+                        onError={() => setCarImageFailed(true)}
+                        className="camry-stage-mask w-full max-h-[34vh] lg:max-h-[400px] object-contain select-none transition-transform duration-500 group-active:scale-[0.99]"
+                      />
+                    ) : (
+                      <div className="w-full h-[200px] rounded-3xl bg-white/[0.04] flex flex-col items-center justify-center gap-2 text-white/60">
+                        <span className="font-display text-2xl text-[#f0f2f5]">
+                          Toyota Camry
+                        </span>
+                        <span className="font-mono text-xs">Qatar · {prefs.plateText}</span>
+                      </div>
+                    )}
+                  </button>
+                </div>
+
+                {/* Bottom row: Drive Time | Outside Temperature | Speed */}
+                <div className="w-full max-w-[660px] grid grid-cols-3 gap-2 sm:gap-3.5 shrink-0 pb-1">
+                  <button
+                    type="button"
+                    onClick={handleResetTripTimer}
+                    title="Tap to reset drive time"
+                    className="dash-stat-pill hover:bg-white/[0.07] active:scale-[0.98] rounded-[20px] sm:rounded-[24px] px-2.5 sm:px-5 py-3 sm:py-3.5 flex flex-col sm:flex-row items-center gap-1.5 sm:gap-3.5 min-w-0 text-center sm:text-left transition-all cursor-pointer"
+                  >
+                    <Clock className="w-4 h-4 sm:w-[19px] sm:h-[19px] text-white/60 shrink-0" />
+                    <div className="min-w-0 w-full">
+                      <div className="font-display text-[14px] sm:text-[17px] lg:text-[18px] font-medium text-[#f0f2f5] leading-tight tabular-nums whitespace-nowrap">
+                        {driveMinutes} min
+                      </div>
+                      <div className="text-[9px] sm:text-[10px] tracking-[0.06em] uppercase text-white/40 whitespace-nowrap mt-0.5">
+                        Drive Time
+                      </div>
+                    </div>
+                  </button>
+
+                  <div className="dash-stat-pill rounded-[20px] sm:rounded-[24px] px-2.5 sm:px-5 py-3 sm:py-3.5 flex flex-col sm:flex-row items-center gap-1.5 sm:gap-3.5 min-w-0 text-center sm:text-left">
+                    <Thermometer className="w-4 h-4 sm:w-[19px] sm:h-[19px] text-white/60 shrink-0" />
+                    <div className="min-w-0 w-full">
+                      <div className="font-display text-[14px] sm:text-[17px] lg:text-[18px] font-medium text-[#f0f2f5] leading-tight tabular-nums whitespace-nowrap">
+                        {outsideTempC !== null ? `${Math.round(outsideTempC)}°C` : '—'}
+                      </div>
+                      <div className="text-[9px] sm:text-[10px] tracking-[0.06em] uppercase text-white/40 whitespace-nowrap mt-0.5">
+                        Outside
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="dash-stat-pill rounded-[20px] sm:rounded-[24px] px-2.5 sm:px-5 py-3 sm:py-3.5 flex flex-col sm:flex-row items-center gap-1.5 sm:gap-3.5 min-w-0 text-center sm:text-left">
+                    <Gauge className="w-4 h-4 sm:w-[19px] sm:h-[19px] text-white/60 shrink-0" />
+                    <div className="min-w-0 w-full">
+                      <div className="font-display text-[14px] sm:text-[17px] lg:text-[18px] font-medium text-[#f0f2f5] leading-tight tabular-nums whitespace-nowrap">
+                        {gps.speedKmh > 0 ? gps.speedKmh : '—'}
+                      </div>
+                      <div className="text-[9px] sm:text-[10px] tracking-[0.06em] uppercase text-white/40 whitespace-nowrap mt-0.5">
+                        KM/H · GPS
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Right Column: Top = Navigation Box with 3D Dome inside, Bottom = 6 Most Used Apps Box */}
+              <div className="relative lg:col-span-4 flex flex-col gap-3.5 shrink-0 lg:h-full lg:min-h-0">
+                {/* Top Box: Navigation card with the 3D Glass Half-Globe Dome inside */}
+                <div className="shrink-0 lg:flex-1 lg:min-h-0">
+                  <SnowGlobeNav
+                    gps={gps}
+                    domeEffect={prefs.domeEffect}
+                    domeSpeed={prefs.domeSpeed}
+                    navProvider={prefs.navProvider}
+                    activeRouteLabel={activeRoute?.label || null}
+                    activeRoute={activeRoute}
+                    isNavigating={isNavigating}
+                    renderSettings={prefs.globeRender}
+                    ts7Optimized={prefs.ts7Optimized}
+                    onExpandNav={() => setActiveTab('nav')}
+                    onLaunchExternalNav={(p) => handleLaunchExternalNav(p)}
+                    onStopNavigation={handleStopNavigation}
+                    onProgressChange={setNavProgress}
+                    onExternalDestination={handleStartNavigation}
+                    embedded
+                  />
+                </div>
+
+                {/* Bottom Box: 6 Most Used Apps (replaces Bluetooth audio card in the photo) */}
+                <div className="dash-glass-panel shrink-0 rounded-[26px] p-3.5 flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between gap-2 px-1">
+                    <span className="text-[11px] font-medium tracking-[0.06em] uppercase text-white/45">
+                      Most Used Apps
+                    </span>
+                    {currentTrack ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleTogglePlay()}
+                        className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#7ec5e2] hover:text-[#b4e2f5] cursor-pointer truncate max-w-[175px]"
+                      >
+                        {isPlaying ? (
+                          <Pause className="w-3 h-3 fill-current shrink-0" />
+                        ) : (
+                          <Play className="w-3 h-3 fill-current shrink-0" />
+                        )}
+                        <span className="truncate">{currentTrack.name}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('apps')}
+                        className="text-[11px] text-white/40 hover:text-white/80 transition-colors cursor-pointer"
+                      >
+                        All apps
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('music')}
+                      className="min-h-[70px] rounded-[16px] bg-white/[0.045] hover:bg-white/[0.09] active:scale-[0.97] px-2 py-2.5 flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer"
+                    >
+                      <div
+                        className={`w-[38px] h-[38px] rounded-[12px] flex items-center justify-center shadow-[0_6px_14px_rgba(32,90,118,0.34)] ${
+                          isPlaying
+                            ? 'bg-gradient-to-br from-[#52b8d8] to-[#266988] text-white'
+                            : 'bg-gradient-to-br from-[#3c96b8] to-[#235873] text-white'
+                        }`}
+                      >
+                        <Music2 className="w-[18px] h-[18px]" />
+                      </div>
+                      <span className="text-[11px] font-medium text-[#f0f2f5] leading-none">
+                        Music
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('nav')}
+                      className="min-h-[70px] rounded-[16px] bg-white/[0.045] hover:bg-white/[0.09] active:scale-[0.97] px-2 py-2.5 flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer"
+                    >
+                      <div className="w-[38px] h-[38px] rounded-[12px] bg-white/[0.1] text-[#f0f2f5] flex items-center justify-center">
+                        <Compass className="w-[18px] h-[18px]" />
+                      </div>
+                      <span className="text-[11px] font-medium text-[#f0f2f5] leading-none">
+                        Maps
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('phone')}
+                      className="min-h-[70px] rounded-[16px] bg-white/[0.045] hover:bg-white/[0.09] active:scale-[0.97] px-2 py-2.5 flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer"
+                    >
+                      <div className="w-[38px] h-[38px] rounded-[12px] bg-white/[0.1] text-[#f0f2f5] flex items-center justify-center">
+                        <Phone className="w-[18px] h-[18px]" />
+                      </div>
+                      <span className="text-[11px] font-medium text-[#f0f2f5] leading-none">
+                        Phone
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('radio')}
+                      className="min-h-[70px] rounded-[16px] bg-white/[0.045] hover:bg-white/[0.09] active:scale-[0.97] px-2 py-2.5 flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer"
+                    >
+                      <div className="w-[38px] h-[38px] rounded-[12px] bg-white/[0.1] text-[#f0f2f5] flex items-center justify-center">
+                        <Radio className="w-[18px] h-[18px]" />
+                      </div>
+                      <span className="text-[11px] font-medium text-[#f0f2f5] leading-none">
+                        Radio
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('eq')}
+                      className="min-h-[70px] rounded-[16px] bg-white/[0.045] hover:bg-white/[0.09] active:scale-[0.97] px-2 py-2.5 flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer"
+                    >
+                      <div className="w-[38px] h-[38px] rounded-[12px] bg-white/[0.1] text-[#f0f2f5] flex items-center justify-center">
+                        <SlidersHorizontal className="w-[18px] h-[18px]" />
+                      </div>
+                      <span className="text-[11px] font-medium text-[#f0f2f5] leading-none">
+                        Audio EQ
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('settings')}
+                      className="min-h-[70px] rounded-[16px] bg-white/[0.045] hover:bg-white/[0.09] active:scale-[0.97] px-2 py-2.5 flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer"
+                    >
+                      <div className="w-[38px] h-[38px] rounded-[12px] bg-white/[0.1] text-[#f0f2f5] flex items-center justify-center">
+                        <Settings className="w-[18px] h-[18px]" />
+                      </div>
+                      <span className="text-[11px] font-medium text-[#f0f2f5] leading-none">
+                        System
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'nav' && (
+            <NavView
+              gps={gps}
+              domeEffect={prefs.domeEffect}
+              domeSpeed={prefs.domeSpeed}
+              navProvider={prefs.navProvider}
+              activeRoute={activeRoute}
+              isNavigating={isNavigating}
+              navProgress={navProgress}
+              renderSettings={prefs.globeRender}
+              onStartNavigation={handleStartNavigation}
+              onStopNavigation={handleStopNavigation}
+              onProgressChange={setNavProgress}
+              onSetProvider={(navProvider) => setPrefs((p) => ({ ...p, navProvider }))}
+              onRequestGps={requestGps}
+              onLaunchExternalNav={handleLaunchExternalNav}
+            />
+          )}
+
+          {activeTab === 'music' && (
+            <MusicView
+              tracks={tracks}
+              currentTrackId={currentTrackId}
+              startupTrackId={prefs.startupTrackId}
+              autoPlayOnStart={prefs.autoPlayOnStart}
+              isPlaying={isPlaying}
+              onAddFiles={(files) => void handleImportFiles(files)}
+              onSelectTrack={(track) => void handleSelectTrack(track)}
+              onSetStartupTrack={(id) => {
+                setPrefs((p) => ({ ...p, startupTrackId: id }));
+                showToast('Set as car startup MP3');
+              }}
+              onDeleteTrack={(id) => void handleDeleteTrack(id)}
+              onToggleAutoPlay={(enabled) =>
+                setPrefs((p) => ({ ...p, autoPlayOnStart: enabled }))
+              }
+              onOpenFilePicker={() => fileInputRef.current?.click()}
+            />
+          )}
+
+          {activeTab === 'radio' && (
+            <RadioView
+              presets={radioPresets}
+              onSavePreset={(preset) => {
+                setRadioPresets((prev) => [...prev, preset]);
+                showToast(`Saved ${preset.label}`);
+              }}
+            />
+          )}
+
+          {activeTab === 'phone' && <PhoneView />}
+
+          {activeTab === 'eq' && <EqView dsp={dsp} onUpdateDsp={setDsp} />}
+
+          {activeTab === 'settings' && (
+            <SettingsView
+              prefs={prefs}
+              tracks={tracks}
+              updateState={updateState}
+              onUpdatePrefs={setPrefs}
+              onTriggerStartSequence={() => void triggerCarStartSequence()}
+              onCheckUpdate={() => void runUpdateCheck(true)}
+            />
+          )}
+          {activeTab === 'apps' && (
+            <AppsView
+              onSelectTab={(t) => setActiveTab(t)}
+              onAddMp3={() => fileInputRef.current?.click()}
+              onLaunchExternalNav={(p) => handleLaunchExternalNav(p)}
+              trackCount={tracks.length}
+            />
+          )}
+        </main>
+
+        {/* Bottom MP3 bar shown on secondary app screens so Home stays clean like the reference photo */}
+        {activeTab !== 'home' && (
+          <AudioBottomBar
+            currentTrack={currentTrack}
+            isPlaying={isPlaying}
+            currentTime={currentTime}
+            duration={duration}
+            volume={dsp.volume}
+            muted={muted}
+            onTogglePlay={() => void handleTogglePlay()}
+            onPrev={() => void handleStepTrack(-1)}
+            onNext={() => void handleStepTrack(1)}
+            onSeek={handleSeek}
+            onVolumeChange={(v) => {
+              setMuted(false);
+              setDsp((prev) => ({ ...prev, volume: v }));
+            }}
+            onToggleMute={() => setMuted((m) => !m)}
+            onAddFilesClick={() => fileInputRef.current?.click()}
+            onOpenMusic={() => setActiveTab('music')}
+          />
+        )}
+      </div>
+
+      {/* Ignis Fire & Sparks Boot Screen (plays on app launch and Start replay) */}
+      {bootBanner && (
+        <IgnisBootScreen
+          onComplete={handleBootComplete}
+          onUserInteract={handleBootInteract}
+          subtitle={
+            currentTrack
+              ? `Starting audio · ${currentTrack.name}`
+              : null
+          }
+          durationMs={5200}
+          reducedFx={prefs.ts7Optimized}
+        />
+      )}
+
+      {/* Subtle transient toast */}
+      {toast && (
+        <div
+          role="status"
+          className="fixed top-4 right-5 z-40 px-4 py-2.5 rounded-xl bg-[#141a24]/95 border border-white/[0.12] text-xs font-medium text-[#f4f7fb] shadow-2xl pointer-events-none"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,692 @@
+name: Build APK & Release Ignis Launcher
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (optional, e.g. 1.0.2)"
+        required: false
+        type: string
+      notes:
+        description: "Short release notes"
+        required: false
+        default: "Automatic Ignis Launcher build & update"
+        type: string
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: ignis-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-web-and-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Resolve version and build number
+        id: ver
+        shell: bash
+        run: |
+          PKG_VER=$(node -p "require('./package.json').version || '1.0.0'")
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.version }}" ]; then
+            RAW_VER="${{ inputs.version }}"
+            NOTES="${{ inputs.notes }}"
+            IS_TAG="true"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RAW_VER="${GITHUB_REF_NAME}"
+            NOTES="Ignis Launcher ${GITHUB_REF_NAME} release"
+            IS_TAG="true"
+          else
+            RAW_VER="${PKG_VER}"
+            NOTES="Automatic build from ${GITHUB_REF_NAME} (${GITHUB_SHA::7})"
+            IS_TAG="false"
+          fi
+          CLEAN_VER="${RAW_VER#v}"
+          BUILD_NUM=$((100 + GITHUB_RUN_NUMBER))
+          TODAY=$(date -u +%Y-%m-%d)
+          echo "version=${CLEAN_VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${CLEAN_VER}" >> "$GITHUB_OUTPUT"
+          echo "build=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+          echo "date=${TODAY}" >> "$GITHUB_OUTPUT"
+          echo "notes=${NOTES}" >> "$GITHUB_OUTPUT"
+          echo "is_tag=${IS_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Stamp version into app and version.json
+        shell: bash
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+          BUILD: ${{ steps.ver.outputs.build }}
+          TODAY: ${{ steps.ver.outputs.date }}
+          NOTES: ${{ steps.ver.outputs.notes }}
+          REPO: ${{ github.repository }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            pkg.version = process.env.VER;
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+
+            const manifest = {
+              version: process.env.VER,
+              build: Number(process.env.BUILD),
+              channel: "stable",
+              releaseDate: process.env.TODAY,
+              releaseNotes: process.env.NOTES,
+              githubRepo: process.env.REPO,
+              apkFile: "ignis-launcher.apk"
+            };
+            fs.writeFileSync("public/version.json", JSON.stringify(manifest, null, 2) + "\n");
+
+            if (fs.existsSync("src/config/version.ts")) {
+              let cfg = fs.readFileSync("src/config/version.ts", "utf8");
+              cfg = cfg.replace(/export const APP_VERSION = .*?;/, `export const APP_VERSION = '\''${process.env.VER}'\'';`);
+              cfg = cfg.replace(/export const APP_BUILD = .*?;/, `export const APP_BUILD = ${process.env.BUILD};`);
+              fs.writeFileSync("src/config/version.ts", cfg);
+            }
+          '
+
+      - name: Install web dependencies and build dist/
+        env:
+          VITE_GITHUB_REPO: ${{ github.repository }}
+        run: |
+          npm install
+          npm run build
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android platform 34 and build-tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Generate Android WebView project with Kotlin JS bridge
+        shell: bash
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+          BUILD: ${{ steps.ver.outputs.build }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p android/app/src/main/java/qa/camry/launcher210178
+          mkdir -p android/app/src/main/res/xml
+          mkdir -p android/app/src/main/res/values
+          mkdir -p android/app/src/main/assets/www
+
+          cp -r dist/* android/app/src/main/assets/www/
+
+          cat << 'EOF' > android/settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "IgnisLauncher"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > android/build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.4.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat << 'EOF' > android/gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat << EOF > android/app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "qa.camry.launcher210178"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "qa.camry.launcher210178"
+                  minSdk = 26
+                  targetSdk = 33
+                  versionCode = ${BUILD}
+                  versionName = "${VER}"
+
+                  ndk {
+                      // Supports both Topway TS7 SC7731E (armeabi-v7a) and modern phones (arm64-v8a)
+                      abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+                  }
+              }
+
+              buildTypes {
+                  debug {
+                      applicationIdSuffix = ""
+                      isMinifyEnabled = false
+                  }
+                  release {
+                      isMinifyEnabled = false
+                      proguardFiles(
+                          getDefaultProguardFile("proguard-android-optimize.txt"),
+                          "proguard-rules.pro"
+                      )
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.12.0")
+              implementation("androidx.appcompat:appcompat:1.6.1")
+              implementation("androidx.webkit:webkit:1.9.0")
+          }
+          EOF
+
+          touch android/app/proguard-rules.pro
+
+          cat << 'EOF' > android/app/src/main/res/values/styles.xml
+          <resources>
+              <style name="IgnisTheme" parent="Theme.AppCompat.NoActionBar">
+                  <item name="android:windowFullscreen">true</item>
+                  <item name="android:windowBackground">#090b0f</item>
+              </style>
+          </resources>
+          EOF
+
+          cat << 'EOF' > android/app/src/main/res/xml/file_paths.xml
+          <paths xmlns:android="http://schemas.android.com/apk/res/android">
+              <external-files-path name="downloads" path="Download/" />
+          </paths>
+          EOF
+
+          cat << 'EOF' > android/app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+              <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.BLUETOOTH" />
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+              <application
+                  android:allowBackup="true"
+                  android:hardwareAccelerated="true"
+                  android:largeHeap="true"
+                  android:label="Ignis Launcher"
+                  android:usesCleartextTraffic="false"
+                  android:theme="@style/IgnisTheme">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:clearTaskOnLaunch="true"
+                      android:stateNotNeeded="true"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="orientation|screenSize|keyboardHidden|uiMode">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.HOME" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <receiver
+                      android:name=".BootReceiver"
+                      android:enabled="true"
+                      android:exported="true">
+                      <intent-filter android:priority="999">
+                          <action android:name="android.intent.action.BOOT_COMPLETED" />
+                          <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                          <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+                          <action android:name="com.ts.action.ACC_ON" />
+                          <action android:name="com.tw.action.ACC_ON" />
+                      </intent-filter>
+                  </receiver>
+
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.fileprovider"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data
+                          android:name="android.support.FILE_PROVIDER_PATHS"
+                          android:resource="@xml/file_paths" />
+                  </provider>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > android/app/src/main/java/qa/camry/launcher210178/BootReceiver.kt
+          package qa.camry.launcher210178
+
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+
+          class BootReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  val action = intent.action ?: return
+                  if (
+                      action == Intent.ACTION_BOOT_COMPLETED ||
+                      action == "android.intent.action.QUICKBOOT_POWERON" ||
+                      action == "com.htc.intent.action.QUICKBOOT_POWERON" ||
+                      action == "com.ts.action.ACC_ON" ||
+                      action == "com.tw.action.ACC_ON"
+                  ) {
+                      val launch = Intent(context, MainActivity::class.java).apply {
+                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                      }
+                      context.startActivity(launch)
+                  }
+              }
+          }
+          EOF
+
+          cat << EOF > android/app/src/main/java/qa/camry/launcher210178/AutoUpdater.kt
+          package qa.camry.launcher210178
+
+          import android.app.DownloadManager
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.content.IntentFilter
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Environment
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import kotlin.concurrent.thread
+
+          object AutoUpdater {
+              private const val GITHUB_REPO = "${REPO}"
+
+              fun checkAndUpdate(context: Context, currentVersion: String) {
+                  thread {
+                      try {
+                          val url = URL("https://api.github.com/repos/\$GITHUB_REPO/releases/latest")
+                          val conn = (url.openConnection() as HttpURLConnection).apply {
+                              connectTimeout = 8000
+                              readTimeout = 8000
+                              setRequestProperty("Accept", "application/vnd.github+json")
+                          }
+                          if (conn.responseCode != 200) return@thread
+
+                          val json = JSONObject(conn.inputStream.bufferedReader().readText())
+                          val remoteTag = json.optString("tag_name").removePrefix("v")
+                          if (remoteTag.isBlank() || compareVersions(remoteTag, currentVersion) <= 0) {
+                              return@thread
+                          }
+
+                          val assets = json.optJSONArray("assets") ?: return@thread
+                          var apkUrl: String? = null
+                          for (i in 0 until assets.length()) {
+                              val asset = assets.getJSONObject(i)
+                              if (asset.optString("name").endsWith(".apk", ignoreCase = true)) {
+                                  apkUrl = asset.optString("browser_download_url")
+                                  break
+                              }
+                          }
+                          if (apkUrl.isNullOrBlank()) return@thread
+
+                          val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                          val req = DownloadManager.Request(Uri.parse(apkUrl))
+                              .setTitle("Ignis Launcher v\$remoteTag")
+                              .setNotificationVisibility(DownloadManager.Request.VISIBILITY_HIDDEN)
+                              .setDestinationInExternalFilesDir(
+                                  context,
+                                  Environment.DIRECTORY_DOWNLOADS,
+                                  "ignis-update-\$remoteTag.apk"
+                              )
+                          val downloadId = dm.enqueue(req)
+
+                          val receiver = object : BroadcastReceiver() {
+                              override fun onReceive(ctx: Context, intent: Intent) {
+                                  val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+                                  if (id != downloadId) return
+                                  try { ctx.unregisterReceiver(this) } catch (_: Exception) {}
+                                  val apkUri = dm.getUriForDownloadedFile(downloadId) ?: return
+                                  val install = Intent(Intent.ACTION_VIEW).apply {
+                                      setDataAndType(apkUri, "application/vnd.android.package-archive")
+                                      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                  }
+                                  ctx.startActivity(install)
+                              }
+                          }
+                          val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                              context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+                          } else {
+                              context.registerReceiver(receiver, filter)
+                          }
+                      } catch (_: Exception) {
+                          // Offline or rate-limited; retry next cycle
+                      }
+                  }
+              }
+
+              private fun compareVersions(a: String, b: String): Int {
+                  val pa = a.split(".").map { it.toIntOrNull() ?: 0 }
+                  val pb = b.split(".").map { it.toIntOrNull() ?: 0 }
+                  val len = maxOf(pa.size, pb.size, 3)
+                  for (i in 0 until len) {
+                      val va = pa.getOrElse(i) { 0 }
+                      val vb = pb.getOrElse(i) { 0 }
+                      if (va != vb) return va.compareTo(vb)
+                  }
+                  return 0
+              }
+          }
+          EOF
+
+          cat << EOF > android/app/src/main/java/qa/camry/launcher210178/MainActivity.kt
+          package qa.camry.launcher210178
+
+          import android.Manifest
+          import android.annotation.SuppressLint
+          import android.content.Context
+          import android.content.Intent
+          import android.media.AudioAttributes
+          import android.media.AudioManager
+          import android.media.MediaPlayer
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Environment
+          import android.view.View
+          import android.view.WindowManager
+          import android.webkit.*
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.app.ActivityCompat
+          import org.json.JSONObject
+          import java.io.File
+
+          class MainActivity : AppCompatActivity() {
+              private lateinit var webView: WebView
+              private var startupPlayer: MediaPlayer? = null
+
+              inner class IgnisNativeBridge {
+                  @JavascriptInterface
+                  fun onRouteChanged(label: String, distanceKm: Double, etaMin: Int) {
+                      // Hook for native Compose / cluster HUD sync
+                  }
+
+                  @JavascriptInterface
+                  fun onNavigationStopped() {
+                      // Hook when navigation clears inside the 3D Doha dome
+                  }
+
+                  @JavascriptInterface
+                  fun onGlobeTapped() {
+                      // Hook when user taps the 3D globe dome
+                  }
+
+                  @JavascriptInterface
+                  fun openExternalNav(url: String) {
+                      runOnUiThread {
+                          try {
+                              startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                          } catch (_: Exception) {}
+                      }
+                  }
+
+                  @JavascriptInterface
+                  fun getDeviceInfo(): String {
+                      return JSONObject().apply {
+                          put("model", Build.MODEL)
+                          put("abi", Build.SUPPORTED_ABIS.firstOrNull() ?: "armeabi-v7a")
+                          put("version", "${VER}")
+                      }.toString()
+                  }
+              }
+
+              @SuppressLint("SetJavaScriptEnabled")
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  hideSystemBars()
+
+                  val perms = mutableListOf(
+                      Manifest.permission.ACCESS_FINE_LOCATION,
+                      Manifest.permission.ACCESS_COARSE_LOCATION
+                  )
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                      perms.add(Manifest.permission.READ_MEDIA_AUDIO)
+                  } else {
+                      perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+                  }
+                  ActivityCompat.requestPermissions(this, perms.toTypedArray(), 101)
+
+                  webView = WebView(this)
+                  webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                  setContentView(webView)
+
+                  webView.settings.apply {
+                      javaScriptEnabled = true
+                      domStorageEnabled = true
+                      databaseEnabled = true
+                      mediaPlaybackRequiresUserGesture = false
+                      allowFileAccess = true
+                      allowContentAccess = true
+                      setGeolocationEnabled(true)
+                      cacheMode = WebSettings.LOAD_DEFAULT
+                      useWideViewPort = true
+                      loadWithOverviewMode = true
+                  }
+
+                  webView.addJavascriptInterface(IgnisNativeBridge(), "IgnisNativeBridge")
+
+                  webView.webViewClient = object : WebViewClient() {
+                      override fun shouldOverrideUrlLoading(view: WebView?, req: WebResourceRequest?): Boolean {
+                          val url = req?.url ?: return false
+                          val scheme = url.scheme ?: return false
+                          if (scheme in listOf("geo", "waze", "tel", "intent", "yandexnavi")) {
+                              try {
+                                  startActivity(Intent(Intent.ACTION_VIEW, url))
+                              } catch (_: Exception) {}
+                              return true
+                          }
+                          return false
+                      }
+                  }
+
+                  webView.webChromeClient = object : WebChromeClient() {
+                      override fun onGeolocationPermissionsShowPrompt(
+                          origin: String?, callback: GeolocationPermissions.Callback?
+                      ) {
+                          callback?.invoke(origin, true, false)
+                      }
+                  }
+
+                  webView.loadUrl("file:///android_asset/www/index.html")
+                  playStartupMp3()
+                  AutoUpdater.checkAndUpdate(this, "${VER}")
+              }
+
+              fun pushDestinationToGlobe(label: String, distanceKm: Double, etaMin: Int) {
+                  val safeLabel = JSONObject.quote(label)
+                  webView.post {
+                      webView.evaluateJavascript(
+                          "window.IgnisGlobeBridge && window.IgnisGlobeBridge.setDestination(\$safeLabel, \$distanceKm, \$etaMin);",
+                          null
+                      )
+                  }
+              }
+
+              fun stopGlobeNavigation() {
+                  webView.post {
+                      webView.evaluateJavascript(
+                          "window.IgnisGlobeBridge && window.IgnisGlobeBridge.stopNavigation();",
+                          null
+                      )
+                  }
+              }
+
+              fun pushGpsToGlobe(lat: Double, lng: Double, heading: Double, speedKmh: Double) {
+                  webView.post {
+                      webView.evaluateJavascript(
+                          "window.IgnisGlobeBridge && window.IgnisGlobeBridge.updateGps(\$lat, \$lng, \$heading, \$speedKmh);",
+                          null
+                      )
+                  }
+              }
+
+              private fun hideSystemBars() {
+                  @Suppress("DEPRECATION")
+                  window.decorView.systemUiVisibility = (
+                      View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                          or View.SYSTEM_UI_FLAG_FULLSCREEN
+                          or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                          or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                          or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                          or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                  )
+              }
+
+              override fun onWindowFocusChanged(hasFocus: Boolean) {
+                  super.onWindowFocusChanged(hasFocus)
+                  if (hasFocus) hideSystemBars()
+              }
+
+              private fun playStartupMp3() {
+                  val candidates = listOf(
+                      File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "startup.mp3"),
+                      File("/sdcard/Music/startup.mp3"),
+                      File("/sdcard/Download/startup.mp3")
+                  )
+                  val mp3File = candidates.firstOrNull { it.exists() && it.canRead() } ?: return
+                  try {
+                      val audioMgr = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                      @Suppress("DEPRECATION")
+                      audioMgr.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+                      startupPlayer?.release()
+                      startupPlayer = MediaPlayer().apply {
+                          setAudioAttributes(
+                              AudioAttributes.Builder()
+                                  .setUsage(AudioAttributes.USAGE_MEDIA)
+                                  .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                  .build()
+                          )
+                          setDataSource(this@MainActivity, Uri.fromFile(mp3File))
+                          prepareAsync()
+                          setOnPreparedListener { it.start() }
+                      }
+                  } catch (_: Exception) {}
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onBackPressed() {
+                  // Keep Ignis Launcher pinned as home launcher
+              }
+
+              override fun onDestroy() {
+                  startupPlayer?.release()
+                  super.onDestroy()
+              }
+          }
+          EOF
+
+      - name: Compile Android APK (ignis-launcher.apk)
+        working-directory: android
+        run: |
+          gradle --no-daemon :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../ignis-launcher.apk
+
+      - name: Upload ignis-launcher.apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ignis-launcher-apk-v${{ steps.ver.outputs.version }}-b${{ steps.ver.outputs.build }}
+          path: |
+            ignis-launcher.apk
+            dist/version.json
+          retention-days: 90
+
+      - name: Publish versioned GitHub Release (tags / manual)
+        if: steps.ver.outputs.is_tag == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: "Ignis Launcher ${{ steps.ver.outputs.tag }}"
+          body: ${{ steps.ver.outputs.notes }}
+          files: |
+            ignis-launcher.apk
+            dist/version.json
+          generate_release_notes: true
+
+      - name: Update rolling latest GitHub Release on branch push
+        if: steps.ver.outputs.is_tag == 'false'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-apk
+          name: "Ignis Launcher Latest APK (v${{ steps.ver.outputs.version }} · Build ${{ steps.ver.outputs.build }})"
+          body: ${{ steps.ver.outputs.notes }}
+          prerelease: true
+          make_latest: "false"
+          files: |
+            ignis-launcher.apk
+            dist/version.json
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      - name: Deploy to GitHub Pages (optional)
+        id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@v4

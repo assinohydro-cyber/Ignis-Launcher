@@ -1,0 +1,220 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-obsidian: #000000;
+  --color-cockpit: #07090d;
+  --color-surface: #0d1118;
+  --color-surface-elevated: #141a24;
+  --color-glacier: #8fd0ff;
+  --color-pearl: #f4f7fb;
+  --color-amber-warm: #e2a458;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #101114;
+    color: #f0f2f5;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overscroll-behavior: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  a:focus-visible {
+    outline: 2px solid rgba(143, 208, 255, 0.8);
+    outline-offset: 2px;
+  }
+}
+
+/* Unified matte graphite-charcoal showroom backdrop matching the installed head-unit photo */
+.camry-studio-canvas {
+  background:
+    radial-gradient(ellipse 68% 58% at 40% 42%, rgba(56, 60, 68, 0.34) 0%, rgba(28, 30, 35, 0.14) 52%, transparent 82%),
+    linear-gradient(180deg, #17191d 0%, #141619 50%, #101114 100%);
+}
+
+/* Soft horizontal studio sheen across the floor band beneath the Camry */
+.camry-floor-band {
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.025) 48%,
+    rgba(0, 0, 0, 0.22) 100%
+  );
+}
+
+/* Matte translucent charcoal card surfaces matching the right panel in the reference photo */
+.dash-glass-panel {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.048) 0%, rgba(255, 255, 255, 0.028) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.04),
+    0 14px 36px rgba(0, 0, 0, 0.28);
+}
+
+/* Low-contrast rounded telemetry capsules matching bottom row in the reference photo */
+.dash-stat-pill {
+  background: rgba(255, 255, 255, 0.042);
+  border: 1px solid rgba(255, 255, 255, 0.032);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+
+/* Feather the studio photo's black edges so mix-blend-lighten floats the Camry seamlessly on charcoal */
+.camry-stage-mask {
+  mix-blend-mode: lighten;
+  filter: contrast(1.03) brightness(1.02);
+  mask-image: radial-gradient(ellipse 74% 70% at 50% 52%, #000 46%, rgba(0, 0, 0, 0.72) 68%, transparent 96%);
+  -webkit-mask-image: radial-gradient(ellipse 74% 70% at 50% 52%, #000 46%, rgba(0, 0, 0, 0.72) 68%, transparent 96%);
+}
+
+/* Glass snow-globe dome optical shading */
+.snow-globe-shell {
+  box-shadow:
+    inset 0 2px 14px rgba(255, 255, 255, 0.34),
+    inset 0 -22px 46px rgba(2, 10, 22, 0.85),
+    inset 14px 0 32px rgba(143, 208, 255, 0.14),
+    inset -14px 0 32px rgba(143, 208, 255, 0.1),
+    0 24px 60px rgba(0, 0, 0, 0.92),
+    0 0 0 1px rgba(210, 232, 255, 0.22);
+}
+
+.snow-globe-plinth {
+  background: linear-gradient(180deg, #1b222c 0%, #0d1118 42%, #05070a 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.8),
+    0 18px 34px rgba(0, 0, 0, 0.88);
+}
+
+/* Automotive tactile range inputs */
+input[type="range"].car-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: rgba(255, 255, 255, 0.14);
+  height: 4px;
+  border-radius: 9999px;
+  cursor: pointer;
+}
+
+input[type="range"].car-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #f4f7fb;
+  border: 2px solid #0b0e14;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type="range"].car-slider::-webkit-slider-thumb:active {
+  transform: scale(1.18);
+}
+
+input[type="range"].car-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #f4f7fb;
+  border: 2px solid #0b0e14;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+}
+
+@keyframes ignition-sweep {
+  0% {
+    transform: translateX(-110%);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(110%);
+    opacity: 0;
+  }
+}
+
+.ignition-line {
+  animation: ignition-sweep 1.8s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes subtle-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.animate-cockpit-in {
+  animation: subtle-rise 420ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Custom thin dark scrollbar for secondary drawers */
+.cockpit-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.cockpit-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.cockpit-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+
+@keyframes ignis-push-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.97);
+    filter: brightness(0.88) contrast(1.04);
+  }
+  18% {
+    opacity: 1;
+    filter: brightness(1.08) contrast(1.06);
+  }
+  42% {
+    filter: brightness(1.02) contrast(1.05);
+  }
+  65% {
+    filter: brightness(1.09) contrast(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1.03);
+    filter: brightness(1.04) contrast(1.05);
+  }
+}
+
+.ignis-boot-photo {
+  animation: ignis-push-in 5.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ignition-line,
+  .animate-cockpit-in,
+  .ignis-boot-photo {
+    animation: none !important;
+  }
+}
