@@ -78,7 +78,7 @@ export interface GpsSnapshot {
   error: string | null;
 }
 
-export const CAR_PHOTO_SRC = '/assets/aistudio/1798566291170_23195c35.jpg';
+export const CAR_PHOTO_SRC = './assets/aistudio/1798566291170_23195c35.jpg';
 
 export const HARDWARE_INFO = {
   resolution: '1280×720',

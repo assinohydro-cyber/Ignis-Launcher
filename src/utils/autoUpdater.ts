@@ -77,7 +77,7 @@ function canAutoReloadFor(version: string): boolean {
 
 async function fetchLocalManifest(): Promise<VersionManifest | null> {
   try {
-    const res = await fetch(`/version.json?t=${Date.now()}`, {
+    const res = await fetch(`./version.json?t=${Date.now()}`, {
       cache: 'no-store',
     });
     if (!res.ok) return null;

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ignis-launcher-v1.0.0';
+const CACHE_NAME = 'ignis-launcher-v1.0.1';
 const BYPASS_PATHS = ['/version.json', '/api/'];
 
 self.addEventListener('install', (event) => {

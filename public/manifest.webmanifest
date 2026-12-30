@@ -2,14 +2,14 @@
   "name": "Ignis Launcher",
   "short_name": "Ignis",
   "description": "Custom 1280x720 Android head-unit launcher with 3D half-globe navigation and local MP3 auto-start.",
-  "start_url": "/",
+  "start_url": "./",
   "display": "fullscreen",
   "orientation": "landscape",
-  "background_color": "#000000",
-  "theme_color": "#000000",
+  "background_color": "#101114",
+  "theme_color": "#101114",
   "icons": [
     {
-      "src": "/assets/aistudio/1798566291170_23195c35.jpg",
+      "src": "./assets/aistudio/1798566291170_23195c35.jpg",
       "sizes": "1024x576",
       "type": "image/jpeg",
       "purpose": "any"

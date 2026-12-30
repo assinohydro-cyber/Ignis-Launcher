@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 
-export const BOOT_IMAGE_SRC = '/assets/aistudio/1798618970872_b09cfb84.jpg';
+export const BOOT_IMAGE_SRC = './assets/aistudio/1798618970872_b09cfb84.jpg';
 const IMAGE_ASPECT = 16 / 9;
 
 interface IgnisBootScreenProps {

@@ -1,8 +1,8 @@
 {
-  "version": "1.0.0",
-  "build": 100,
+  "version": "1.0.1",
+  "build": 101,
   "channel": "stable",
   "releaseDate": "2026-12-30",
-  "releaseNotes": "Ignis Launcher 1.0.0 with matte charcoal Camry home screen, 3D half-globe navigation, local MP3 auto-start, slow-motion ember boot screen, and automatic GitHub updates.",
+  "releaseNotes": "Fixed Android car screen white screen after permissions (switched to WebViewAssetLoader HTTPS origin, relative asset paths, dark fallback, WebGL guard) and fixed automatic GitHub updates.",
   "githubRepo": ""
 }

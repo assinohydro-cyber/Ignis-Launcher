@@ -121,6 +121,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
@@ -133,6 +134,7 @@ import android.view.WindowManager
 import android.webkit.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
+import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
 import java.io.File
 
@@ -151,6 +153,7 @@ import java.io.File
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private var startupPlayer: MediaPlayer? = null
+    private val bgColor = Color.parseColor("#101114")
 
     /**
      * Bidirectional Kotlin <-> Three.js JavaScript Bridge for the Doha Corniche half-globe diorama.
@@ -182,6 +185,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun checkForUpdatesNow() {
+            AutoUpdater.checkAndUpdate(this@MainActivity, "1.0.1", force = true)
+        }
+
+        @JavascriptInterface
         fun getDeviceInfo(): String = JSONObject().apply {
             put("model", Build.MODEL)
             put("abi", Build.SUPPORTED_ABIS.firstOrNull() ?: "armeabi-v7a")
@@ -189,26 +197,53 @@ class MainActivity : AppCompatActivity() {
         }.toString()
     }
 
+    private fun mimeTypeForPath(path: String): String {
+        return when (path.substringAfterLast('.', "").lowercase()) {
+            "html", "htm" -> "text/html"
+            "js", "mjs" -> "text/javascript"
+            "css" -> "text/css"
+            "json" -> "application/json"
+            "webmanifest" -> "application/manifest+json"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "svg" -> "image/svg+xml"
+            "woff2" -> "font/woff2"
+            "mp3" -> "audio/mpeg"
+            else -> MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(path.substringAfterLast('.', "").lowercase())
+                ?: "application/octet-stream"
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Keep 1280x720 car display awake and true fullscreen
+        window.decorView.setBackgroundColor(bgColor)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSystemBars()
 
-        val perms = mutableListOf(
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION
-        )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            perms.add(Manifest.permission.READ_MEDIA_AUDIO)
-        } else {
-            perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
-        }
-        ActivityCompat.requestPermissions(this, perms.toTypedArray(), 101)
+        val assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/") { rawPath ->
+                val clean = if (rawPath.isBlank() || rawPath == "/") "index.html" else rawPath.trimStart('/')
+                try {
+                    val stream = assets.open("www/$clean")
+                    val mime = mimeTypeForPath(clean)
+                    val charset = if (
+                        mime.startsWith("text/") ||
+                        mime == "application/json" ||
+                        mime == "application/manifest+json"
+                    ) "UTF-8" else null
+                    WebResourceResponse(mime, charset, stream)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            .build()
 
         webView = WebView(this)
+        webView.setBackgroundColor(bgColor)
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         setContentView(webView)
 
@@ -221,12 +256,18 @@ class MainActivity : AppCompatActivity() {
             allowContentAccess = true
             setGeolocationEnabled(true)
             cacheMode = WebSettings.LOAD_DEFAULT
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             useWideViewPort = true
             loadWithOverviewMode = true
         }
 
         // Launch native Android navigation (Google Maps / Waze / OsmAnd / Yandex) & dialer
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest
+            ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
+
             override fun shouldOverrideUrlLoading(view: WebView?, req: WebResourceRequest?): Boolean {
                 val url = req?.url ?: return false
                 val scheme = url.scheme ?: return false
@@ -237,6 +278,13 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
                 return false
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                view?.post {
+                    try { view.loadUrl("https://appassets.androidplatform.net/index.html") } catch (_: Exception) {}
+                }
+                return true
             }
         }
 
@@ -251,9 +299,46 @@ class MainActivity : AppCompatActivity() {
         // Connect Kotlin/Compose to the Three.js Doha Corniche diorama via JS bridge
         webView.addJavascriptInterface(IgnisNativeBridge(), "IgnisNativeBridge")
 
-        webView.loadUrl("file:///android_asset/www/index.html")
+        webView.loadUrl("https://appassets.androidplatform.net/index.html")
         playStartupMp3()
-        AutoUpdater.checkAndUpdate(this, "1.0.0")
+        AutoUpdater.startAutoCheckLoop(this, "1.0.1")
+
+        webView.postDelayed({
+            val perms = mutableListOf(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                perms.add(Manifest.permission.READ_MEDIA_AUDIO)
+            } else {
+                perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+            ActivityCompat.requestPermissions(this, perms.toTypedArray(), 101)
+        }, 450)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::webView.isInitialized) {
+            webView.onResume()
+            webView.resumeTimers()
+        }
+        hideSystemBars()
+        AutoUpdater.checkAndUpdate(this, "1.0.1", force = false)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (::webView.isInitialized) {
+            webView.onResume()
+            webView.resumeTimers()
+            webView.requestLayout()
+            webView.invalidate()
+        }
     }
 
     /** Push a destination straight into the 3D Doha Corniche dome from native Kotlin/Compose */
@@ -387,38 +472,84 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
 
 /**
- * Checks GitHub Releases automatically on boot and every 15 minutes.
- * When a newer tag (e.g. v1.0.1) has an attached APK, it downloads silently
- * and starts the Android update installer automatically.
+ * Checks GitHub Releases automatically on boot, resume, network reconnect, and every 15 minutes.
+ * When a newer tag (e.g. v1.0.1) has an attached APK, it downloads cleanly and opens the
+ * Android update installer automatically.
  */
 object AutoUpdater {
     // Replace with your GitHub repository: "owner/ignis-launcher"
     private const val GITHUB_REPO = "YOUR_USER/ignis-launcher"
+    private const val CHECK_INTERVAL_MS = 15L * 60L * 1000L
+    private const val MIN_CHECK_GAP_MS = 90L * 1000L
 
-    fun checkAndUpdate(context: Context, currentVersion: String) {
+    @Volatile private var lastCheckMs: Long = 0L
+    @Volatile private var activeVersionDownload: String? = null
+    @Volatile private var promptedInstallPerm: Boolean = false
+    @Volatile private var schedulerStarted: Boolean = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    fun startAutoCheckLoop(context: Context, currentVersion: String) {
+        val appCtx = context.applicationContext
+        checkAndUpdate(appCtx, currentVersion, force = true)
+        if (schedulerStarted) return
+        schedulerStarted = true
+
+        val periodic = object : Runnable {
+            override fun run() {
+                checkAndUpdate(appCtx, currentVersion, force = false)
+                mainHandler.postDelayed(this, CHECK_INTERVAL_MS)
+            }
+        }
+        mainHandler.postDelayed(periodic, CHECK_INTERVAL_MS)
+
+        try {
+            val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    checkAndUpdate(appCtx, currentVersion, force = false)
+                }
+            })
+        } catch (_: Exception) {}
+    }
+
+    fun checkAndUpdate(context: Context, currentVersion: String, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastCheckMs < MIN_CHECK_GAP_MS) return
+        lastCheckMs = now
+        val appCtx = context.applicationContext
+
         thread {
             try {
+                if (GITHUB_REPO.isBlank() || !GITHUB_REPO.contains("/")) return@thread
                 val url = URL("https://api.github.com/repos/$GITHUB_REPO/releases/latest")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 8000
-                    readTimeout = 8000
+                    connectTimeout = 10000
+                    readTimeout = 10000
                     setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "IgnisLauncher-Android/$currentVersion")
                 }
                 if (conn.responseCode != 200) return@thread
 
                 val json = JSONObject(conn.inputStream.bufferedReader().readText())
-                val remoteTag = json.optString("tag_name").removePrefix("v")
-                if (remoteTag.isBlank() || compareVersions(remoteTag, currentVersion) <= 0) {
-                    return@thread
-                }
+                val remoteTag = json.optString("tag_name").removePrefix("v").trim()
+                if (remoteTag.isBlank() || compareVersions(remoteTag, currentVersion) <= 0) return@thread
+                if (activeVersionDownload == remoteTag) return@thread
 
                 val assets = json.optJSONArray("assets") ?: return@thread
                 var apkUrl: String? = null
@@ -431,25 +562,46 @@ object AutoUpdater {
                 }
                 if (apkUrl.isNullOrBlank()) return@thread
 
-                val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                val fileName = "ignis-update-$remoteTag.apk"
+                val downloadsDir = appCtx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                val targetFile = if (downloadsDir != null) File(downloadsDir, fileName) else null
+                if (targetFile != null && targetFile.exists()) targetFile.delete()
+
+                val dm = appCtx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
                 val req = DownloadManager.Request(Uri.parse(apkUrl))
                     .setTitle("Ignis Launcher v$remoteTag")
-                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_HIDDEN)
-                    .setDestinationInExternalFilesDir(
-                        context,
-                        Environment.DIRECTORY_DOWNLOADS,
-                        "ignis-update-$remoteTag.apk"
-                    )
+                    .setDescription("Downloading automatic update…")
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    .setMimeType("application/vnd.android.package-archive")
+                    .setDestinationInExternalFilesDir(appCtx, Environment.DIRECTORY_DOWNLOADS, fileName)
+                activeVersionDownload = remoteTag
                 val downloadId = dm.enqueue(req)
 
                 val receiver = object : BroadcastReceiver() {
                     override fun onReceive(ctx: Context, intent: Intent) {
                         val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
                         if (id != downloadId) return
-                        try {
-                            ctx.unregisterReceiver(this)
-                        } catch (_: Exception) {}
-                        val apkUri = dm.getUriForDownloadedFile(downloadId) ?: return
+                        try { ctx.unregisterReceiver(this) } catch (_: Exception) {}
+                        activeVersionDownload = null
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            !ctx.packageManager.canRequestPackageInstalls()
+                        ) {
+                            if (!promptedInstallPerm) {
+                                promptedInstallPerm = true
+                                ctx.startActivity(
+                                    Intent(
+                                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                        Uri.parse("package:\${ctx.packageName}")
+                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                            return
+                        }
+                        val apkUri = if (targetFile != null && targetFile.exists()) {
+                            FileProvider.getUriForFile(ctx, "\${ctx.packageName}.fileprovider", targetFile)
+                        } else {
+                            dm.getUriForDownloadedFile(downloadId) ?: return
+                        }
                         val install = Intent(Intent.ACTION_VIEW).apply {
                             setDataAndType(apkUri, "application/vnd.android.package-archive")
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -457,12 +609,14 @@ object AutoUpdater {
                         ctx.startActivity(install)
                     }
                 }
-                context.registerReceiver(
-                    receiver,
-                    IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
-                )
+                val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    appCtx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+                } else {
+                    appCtx.registerReceiver(receiver, filter)
+                }
             } catch (_: Exception) {
-                // Offline or rate-limited; retry automatically next cycle
+                activeVersionDownload = null
             }
         }
     }

@@ -2067,11 +2067,25 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
     const baseCamTarget = new THREE.Vector3(0.0, 0.24, -0.08);
     camera.position.copy(baseCamPos);
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
-      alpha: true,
-      powerPreference: 'high-performance',
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGl,
+        alpha: true,
+        powerPreference: 'high-performance',
+        failIfMajorPerformanceCaveat: false,
+      });
+    } catch {
+      const note = document.createElement('div');
+      note.style.cssText =
+        'width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;color:rgba(240,242,245,0.62);font-size:12px;text-align:center;padding:16px;gap:4px;';
+      note.innerHTML =
+        '<div style="font-weight:600;color:#7ec5e2;letter-spacing:0.08em;text-transform:uppercase;">Doha Corniche</div><div>3D dome waiting for graphics driver</div>';
+      container.appendChild(note);
+      return () => {
+        if (note.parentNode === container) container.removeChild(note);
+      };
+    }
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.15;
