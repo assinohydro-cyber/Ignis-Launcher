@@ -1,15 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Clock,
-  Compass,
   Gauge,
-  Music2,
-  Pause,
-  Phone,
-  Play,
-  Radio,
-  Settings,
-  SlidersHorizontal,
   Thermometer,
   Volume2,
 } from 'lucide-react';
@@ -44,6 +36,7 @@ import { PhoneView, RadioView } from './components/RadioPhoneView';
 import { EqView, SettingsView } from './components/EqSettingsView';
 import { AppsView } from './components/AppsView';
 import { IgnisBootScreen } from './components/IgnisBootScreen';
+import { AppsKidsWidget } from './components/AppsKidsWidget';
 import {
   UpdateState,
   checkForLauncherUpdate,
@@ -105,6 +98,7 @@ export default function App() {
   });
   const [activeRoute, setActiveRoute] = useState<ActiveRoute | null>(null);
   const [isNavigating, setIsNavigating] = useState(false);
+  const [navStarted, setNavStarted] = useState(false);
   const [navProgress, setNavProgress] = useState(0);
 
   // Local device MP3 state
@@ -497,17 +491,56 @@ export default function App() {
   };
 
   const handleStartNavigation = useCallback(
-    (route: ActiveRoute) => {
+    (route: ActiveRoute, openGlobe = false) => {
       setActiveRoute(route);
       setIsNavigating(true);
+      setNavStarted(false);
       setNavProgress(0);
-      showToast(`3D route to ${route.label} active in globe`);
+      if (openGlobe) {
+        setActiveTab('home');
+        showToast(`Route to ${route.label} ready · Tap Start Navigation`);
+      } else {
+        showToast(`Route to ${route.label} ready in globe`);
+      }
     },
     [showToast]
   );
 
+  const handleBeginDrivingNavigation = useCallback(() => {
+    setIsNavigating(true);
+    setNavStarted(true);
+    showToast(
+      activeRoute
+        ? `Navigating to ${activeRoute.label}`
+        : 'Navigation started'
+    );
+  }, [activeRoute, showToast]);
+
+  const handleRouteMetricsChange = useCallback(
+    (label: string, distanceKm: number, etaMin: number, destLat?: number, destLng?: number) => {
+      setActiveRoute((prev) => {
+        if (!prev || prev.label !== label) return prev;
+        const sameDist = Math.abs(prev.distanceKm - distanceKm) < 0.05;
+        const sameEta = prev.etaMin === etaMin;
+        const sameCoords =
+          (destLat === undefined || prev.destLat === destLat) &&
+          (destLng === undefined || prev.destLng === destLng);
+        if (sameDist && sameEta && sameCoords) return prev;
+        return {
+          ...prev,
+          distanceKm,
+          etaMin,
+          ...(typeof destLat === 'number' ? { destLat } : {}),
+          ...(typeof destLng === 'number' ? { destLng } : {}),
+        };
+      });
+    },
+    []
+  );
+
   const handleStopNavigation = useCallback(() => {
     setIsNavigating(false);
+    setNavStarted(false);
     setNavProgress(0);
     showToast('Navigation stopped');
   }, [showToast]);
@@ -792,133 +825,28 @@ export default function App() {
                     activeRouteLabel={activeRoute?.label || null}
                     activeRoute={activeRoute}
                     isNavigating={isNavigating}
+                    navStarted={navStarted}
                     renderSettings={prefs.globeRender}
                     ts7Optimized={prefs.ts7Optimized}
                     onExpandNav={() => setActiveTab('nav')}
                     onLaunchExternalNav={(p) => handleLaunchExternalNav(p)}
+                    onStartDriving={handleBeginDrivingNavigation}
                     onStopNavigation={handleStopNavigation}
                     onProgressChange={setNavProgress}
-                    onExternalDestination={handleStartNavigation}
+                    onRouteMetricsChange={handleRouteMetricsChange}
+                    onExternalDestination={(route) => handleStartNavigation(route, false)}
                     embedded
                   />
                 </div>
 
-                {/* Bottom Box: 6 Most Used Apps (replaces Bluetooth audio card in the photo) */}
-                <div className="dash-glass-panel shrink-0 rounded-[26px] p-3.5 flex flex-col gap-2.5">
-                  <div className="flex items-center justify-between gap-2 px-1">
-                    <span className="text-[11px] font-medium tracking-[0.06em] uppercase text-white/45">
-                      Most Used Apps
-                    </span>
-                    {currentTrack ? (
-                      <button
-                        type="button"
-                        onClick={() => void handleTogglePlay()}
-                        className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#7ec5e2] hover:text-[#b4e2f5] cursor-pointer truncate max-w-[175px]"
-                      >
-                        {isPlaying ? (
-                          <Pause className="w-3 h-3 fill-current shrink-0" />
-                        ) : (
-                          <Play className="w-3 h-3 fill-current shrink-0" />
-                        )}
-                        <span className="truncate">{currentTrack.name}</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('apps')}
-                        className="text-[11px] text-white/40 hover:text-white/80 transition-colors cursor-pointer"
-                      >
-                        All apps
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('music')}
-                      className="min-h-[70px] rounded-[16px] bg-white/[0.045] hover:bg-white/[0.09] active:scale-[0.97] px-2 py-2.5 flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer"
-                    >
-                      <div
-                        className={`w-[38px] h-[38px] rounded-[12px] flex items-center justify-center shadow-[0_6px_14px_rgba(32,90,118,0.34)] ${
-                          isPlaying
-                            ? 'bg-gradient-to-br from-[#52b8d8] to-[#266988] text-white'
-                            : 'bg-gradient-to-br from-[#3c96b8] to-[#235873] text-white'
-                        }`}
-                      >
-                        <Music2 className="w-[18px] h-[18px]" />
-                      </div>
-                      <span className="text-[11px] font-medium text-[#f0f2f5] leading-none">
-                        Music
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('nav')}
-                      className="min-h-[70px] rounded-[16px] bg-white/[0.045] hover:bg-white/[0.09] active:scale-[0.97] px-2 py-2.5 flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer"
-                    >
-                      <div className="w-[38px] h-[38px] rounded-[12px] bg-white/[0.1] text-[#f0f2f5] flex items-center justify-center">
-                        <Compass className="w-[18px] h-[18px]" />
-                      </div>
-                      <span className="text-[11px] font-medium text-[#f0f2f5] leading-none">
-                        Maps
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('phone')}
-                      className="min-h-[70px] rounded-[16px] bg-white/[0.045] hover:bg-white/[0.09] active:scale-[0.97] px-2 py-2.5 flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer"
-                    >
-                      <div className="w-[38px] h-[38px] rounded-[12px] bg-white/[0.1] text-[#f0f2f5] flex items-center justify-center">
-                        <Phone className="w-[18px] h-[18px]" />
-                      </div>
-                      <span className="text-[11px] font-medium text-[#f0f2f5] leading-none">
-                        Phone
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('radio')}
-                      className="min-h-[70px] rounded-[16px] bg-white/[0.045] hover:bg-white/[0.09] active:scale-[0.97] px-2 py-2.5 flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer"
-                    >
-                      <div className="w-[38px] h-[38px] rounded-[12px] bg-white/[0.1] text-[#f0f2f5] flex items-center justify-center">
-                        <Radio className="w-[18px] h-[18px]" />
-                      </div>
-                      <span className="text-[11px] font-medium text-[#f0f2f5] leading-none">
-                        Radio
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('eq')}
-                      className="min-h-[70px] rounded-[16px] bg-white/[0.045] hover:bg-white/[0.09] active:scale-[0.97] px-2 py-2.5 flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer"
-                    >
-                      <div className="w-[38px] h-[38px] rounded-[12px] bg-white/[0.1] text-[#f0f2f5] flex items-center justify-center">
-                        <SlidersHorizontal className="w-[18px] h-[18px]" />
-                      </div>
-                      <span className="text-[11px] font-medium text-[#f0f2f5] leading-none">
-                        Audio EQ
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('settings')}
-                      className="min-h-[70px] rounded-[16px] bg-white/[0.045] hover:bg-white/[0.09] active:scale-[0.97] px-2 py-2.5 flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer"
-                    >
-                      <div className="w-[38px] h-[38px] rounded-[12px] bg-white/[0.1] text-[#f0f2f5] flex items-center justify-center">
-                        <Settings className="w-[18px] h-[18px]" />
-                      </div>
-                      <span className="text-[11px] font-medium text-[#f0f2f5] leading-none">
-                        System
-                      </span>
-                    </button>
-                  </div>
-                </div>
+                {/* Bottom Box: Swipeable Most Used Apps / YouTube Kids mini screen */}
+                <AppsKidsWidget
+                  currentTrack={currentTrack}
+                  isPlaying={isPlaying}
+                  onTogglePlay={() => void handleTogglePlay()}
+                  onSelectTab={setActiveTab}
+                  onToast={showToast}
+                />
               </div>
             </div>
           )}
@@ -931,11 +859,13 @@ export default function App() {
               navProvider={prefs.navProvider}
               activeRoute={activeRoute}
               isNavigating={isNavigating}
-              navProgress={navProgress}
+              navStarted={navStarted}
               renderSettings={prefs.globeRender}
-              onStartNavigation={handleStartNavigation}
+              onStartNavigation={(route) => handleStartNavigation(route, true)}
+              onStartDriving={handleBeginDrivingNavigation}
               onStopNavigation={handleStopNavigation}
               onProgressChange={setNavProgress}
+              onRouteMetricsChange={handleRouteMetricsChange}
               onSetProvider={(navProvider) => setPrefs((p) => ({ ...p, navProvider }))}
               onRequestGps={requestGps}
               onLaunchExternalNav={handleLaunchExternalNav}

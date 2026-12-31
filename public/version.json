@@ -1,8 +1,8 @@
 {
-  "version": "1.0.1",
-  "build": 101,
+  "version": "1.0.5",
+  "build": 105,
   "channel": "stable",
-  "releaseDate": "2026-12-30",
-  "releaseNotes": "Fixed Android car screen white screen after permissions (switched to WebViewAssetLoader HTTPS origin, relative asset paths, dark fallback, WebGL guard) and fixed automatic GitHub updates.",
+  "releaseDate": "2026-12-31",
+  "releaseNotes": "Made the Most Used Apps box swipeable left or right to open a compact YouTube Kids mini-screen right inside the dashboard without leaving the launcher, with real kid-safe video presets and paste-any-link support.",
   "githubRepo": ""
 }

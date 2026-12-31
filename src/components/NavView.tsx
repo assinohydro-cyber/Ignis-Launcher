@@ -1,14 +1,8 @@
 import React, { useState } from 'react';
 import {
-  ArrowUp,
-  CornerUpLeft,
-  CornerUpRight,
-  ExternalLink,
-  Flag,
   LocateFixed,
   Navigation,
   Search,
-  Square,
   Home,
   Briefcase,
   Plane,
@@ -25,7 +19,6 @@ import {
   ActiveRoute,
   QUICK_ROUTES,
   buildRouteForLocation,
-  getActiveStep,
 } from '../utils/navRoutes';
 import { SnowGlobeNav } from './SnowGlobeNav';
 
@@ -36,11 +29,19 @@ interface NavViewProps {
   navProvider: NavProvider;
   activeRoute: ActiveRoute | null;
   isNavigating: boolean;
-  navProgress: number;
+  navStarted?: boolean;
   renderSettings: GlobeRenderSettings;
   onStartNavigation: (route: ActiveRoute) => void;
+  onStartDriving?: () => void;
   onStopNavigation: () => void;
   onProgressChange: (progress: number) => void;
+  onRouteMetricsChange?: (
+    label: string,
+    distanceKm: number,
+    etaMin: number,
+    destLat?: number,
+    destLng?: number
+  ) => void;
   onSetProvider: (provider: NavProvider) => void;
   onRequestGps: () => void;
   onLaunchExternalNav: (provider?: NavProvider, query?: string) => void;
@@ -67,11 +68,13 @@ export const NavView: React.FC<NavViewProps> = ({
   navProvider,
   activeRoute,
   isNavigating,
-  navProgress,
+  navStarted = false,
   renderSettings,
   onStartNavigation,
+  onStartDriving,
   onStopNavigation,
   onProgressChange,
+  onRouteMetricsChange,
   onSetProvider,
   onRequestGps,
   onLaunchExternalNav,
@@ -86,21 +89,6 @@ export const NavView: React.FC<NavViewProps> = ({
     onStartNavigation(route);
   };
 
-  const step = activeRoute ? getActiveStep(activeRoute, navProgress) : null;
-  const remainingKm = activeRoute
-    ? Math.max(0.1, Number((activeRoute.distanceKm * (1 - navProgress)).toFixed(1)))
-    : 0;
-  const remainingMin = activeRoute
-    ? Math.max(1, Math.round(activeRoute.etaMin * (1 - navProgress)))
-    : 0;
-
-  const renderTurnIcon = (turn: string) => {
-    if (turn === 'right') return <CornerUpRight className="w-5 h-5" />;
-    if (turn === 'left') return <CornerUpLeft className="w-5 h-5" />;
-    if (turn === 'arrive') return <Flag className="w-5 h-5" />;
-    return <ArrowUp className="w-5 h-5" />;
-  };
-
   return (
     <div className="h-full w-full overflow-y-auto cockpit-scroll px-5 py-5 lg:px-8 lg:py-6 flex flex-col gap-5">
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.08] pb-4">
@@ -113,7 +101,7 @@ export const NavView: React.FC<NavViewProps> = ({
               ? `GPS ${gps.lat.toFixed(5)}, ${gps.lng.toFixed(5)} · Accuracy ±${Math.round(
                   gps.accuracy ?? 0
                 )}m`
-              : gps.error || 'Choose any location to display its live 3D route inside the globe'}
+              : gps.error || 'Choose any destination to open real live navigation inside the globe'}
           </p>
         </div>
 
@@ -147,8 +135,8 @@ export const NavView: React.FC<NavViewProps> = ({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center flex-1">
-        {/* Left column: destination search + active guidance + quick route list */}
-        <div className="lg:col-span-6 flex flex-col gap-4">
+        {/* Left column: destination search + quick destinations (guidance card removed per user request) */}
+        <div className="lg:col-span-6 flex flex-col gap-5">
           <form onSubmit={handleSearch} className="flex items-center gap-2">
             <div className="relative flex-1">
               <Search className="w-4 h-4 text-white/45 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -156,7 +144,7 @@ export const NavView: React.FC<NavViewProps> = ({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search any location to navigate in 3D..."
+                placeholder="Search any location to navigate live..."
                 className="w-full h-[50px] pl-10 pr-4 rounded-2xl bg-white/[0.06] border border-white/[0.09] text-sm text-[#f4f7fb] placeholder:text-white/40 focus:outline-none focus:border-[#8fd0ff]/60"
               />
             </div>
@@ -167,54 +155,6 @@ export const NavView: React.FC<NavViewProps> = ({
               Navigate
             </button>
           </form>
-
-          {/* Live in-globe turn-by-turn guidance strip */}
-          {isNavigating && activeRoute && step && (
-            <div className="rounded-2xl bg-white/[0.05] border border-[#8fd0ff]/35 p-4 flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-11 h-11 rounded-xl bg-[#8fd0ff] text-[#05080d] flex items-center justify-center shrink-0">
-                    {renderTurnIcon(step.turn)}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold text-[#f4f7fb] truncate">
-                      {step.instruction} · {step.road}
-                    </div>
-                    <div className="text-xs text-white/60 font-mono tabular-nums truncate">
-                      {activeRoute.label} · {remainingKm} km · {remainingMin} min left
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onLaunchExternalNav(navProvider, activeRoute.query)}
-                    title={`Open in ${navProvider}`}
-                    aria-label="Open in external navigation app"
-                    className="min-h-[38px] min-w-[38px] rounded-xl bg-white/[0.08] hover:bg-white/[0.15] text-white/80 flex items-center justify-center cursor-pointer"
-                  >
-                    <ExternalLink className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onStopNavigation}
-                    className="min-h-[38px] px-3 rounded-xl bg-[#e2a458] hover:bg-[#ebb169] text-[#05080d] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Square className="w-3 h-3 fill-current" />
-                    <span>Stop</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="h-1.5 w-full rounded-full bg-white/[0.09] overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-[#8fd0ff] transition-all duration-150"
-                  style={{ width: `${Math.min(100, Math.round(navProgress * 100))}%` }}
-                />
-              </div>
-            </div>
-          )}
 
           <div className="flex flex-col gap-1">
             <div className="text-xs font-medium text-white/45 px-1 pb-1">
@@ -265,7 +205,7 @@ export const NavView: React.FC<NavViewProps> = ({
                       }`}
                     >
                       <Navigation className="w-3.5 h-3.5" />
-                      <span>{isSelected && isNavigating ? 'Active' : 'Run 3D'}</span>
+                      <span>{isSelected && isNavigating ? 'Open Globe' : 'Run 3D'}</span>
                     </button>
                   </div>
                 );
@@ -274,7 +214,7 @@ export const NavView: React.FC<NavViewProps> = ({
           </div>
         </div>
 
-        {/* Right column: live 3D half-globe displaying the active chosen route */}
+        {/* Right column: real interactive Google Maps half-globe */}
         <div className="lg:col-span-6 flex items-center justify-center py-2">
           <SnowGlobeNav
             gps={gps}
@@ -284,13 +224,16 @@ export const NavView: React.FC<NavViewProps> = ({
             activeRouteLabel={activeRoute?.label || null}
             activeRoute={activeRoute}
             isNavigating={isNavigating}
+            navStarted={navStarted}
             renderSettings={renderSettings}
             onExpandNav={() => onLaunchExternalNav(navProvider, activeRoute?.query)}
             onLaunchExternalNav={(p) =>
               onLaunchExternalNav(p || navProvider, activeRoute?.query)
             }
+            onStartDriving={onStartDriving}
             onStopNavigation={onStopNavigation}
             onProgressChange={onProgressChange}
+            onRouteMetricsChange={onRouteMetricsChange}
             onExternalDestination={onStartNavigation}
           />
         </div>

@@ -184,6 +184,14 @@ input[type="range"].car-slider::-moz-range-thumb {
   border-radius: 9999px;
 }
 
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 @keyframes ignis-push-in {
   0% {
     opacity: 0;
