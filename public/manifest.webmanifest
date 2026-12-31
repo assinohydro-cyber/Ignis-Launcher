@@ -9,8 +9,8 @@
   "theme_color": "#101114",
   "icons": [
     {
-      "src": "./assets/aistudio/1798566291170_23195c35.jpg",
-      "sizes": "1024x576",
+      "src": "./assets/ignis-icon.jpg",
+      "sizes": "1024x1024",
       "type": "image/jpeg",
       "purpose": "any"
     }

@@ -23,15 +23,7 @@ import {
   fetchRealDrivingGeometry,
 } from '../utils/navRoutes';
 
-// Global TypeScript contract for bidirectional Kotlin <-> WebView JavaScript bridge
-interface IgnisNativeBridgeApi {
-  onRouteChanged?: (label: string, distanceKm: number, etaMin: number) => void;
-  onNavigationStopped?: () => void;
-  onGlobeTapped?: () => void;
-  openExternalNav?: (url: string) => void;
-  getDeviceInfo?: () => string;
-}
-
+// Global TypeScript contract for Kotlin -> WebView globe updates (IgnisNativeBridge lives in utils/carBridge.ts)
 interface IgnisGlobeBridgeApi {
   setDestination: (label: string, distanceKm?: number, etaMin?: number) => void;
   stopNavigation: () => void;
@@ -41,7 +33,6 @@ interface IgnisGlobeBridgeApi {
 
 declare global {
   interface Window {
-    IgnisNativeBridge?: IgnisNativeBridgeApi;
     IgnisGlobeBridge?: IgnisGlobeBridgeApi;
   }
 }
@@ -484,10 +475,10 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
   };
 
   const domeDiameterClass = embedded
-    ? 'w-[228px] h-[228px] lg:w-[244px] lg:h-[244px]'
+    ? 'w-[284px] h-[284px] sm:w-[298px] sm:h-[298px] lg:w-[304px] lg:h-[304px] xl:w-[316px] xl:h-[316px] max-w-full max-h-full aspect-square'
     : compact
-    ? 'w-[248px] h-[248px]'
-    : 'w-[290px] h-[290px] xl:w-[348px] xl:h-[348px]';
+    ? 'w-[260px] h-[260px]'
+    : 'w-[300px] h-[300px] xl:w-[356px] xl:h-[356px]';
 
   const glassDomeMap = (
     <div className={`relative ${domeDiameterClass} flex items-center justify-center shrink-0`}>
@@ -525,7 +516,7 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
 
         {/* Illuminated cyan LED compass ring inside bezel */}
         <div
-          className="relative w-full h-full rounded-full overflow-hidden bg-[#0c141d]"
+          className="relative isolate w-full h-full rounded-full overflow-hidden bg-[#0c141d]"
           style={{
             boxShadow: `0 0 0 2px ${visual.rimHex}cc, 0 0 14px ${visual.rimHex}66, inset 0 0 18px rgba(0,0,0,0.65)`,
           }}
@@ -581,9 +572,9 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
 
   if (embedded) {
     return (
-      <div className="dash-glass-panel relative w-full h-[365px] lg:h-full lg:min-h-[308px] rounded-[26px] overflow-hidden flex flex-col select-none">
+      <div className="dash-glass-panel relative isolate w-full h-[404px] lg:h-full lg:min-h-[324px] rounded-[26px] overflow-hidden flex flex-col select-none">
         {/* Top subtle navigation card header */}
-        <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-1 shrink-0 z-10">
+        <div className="flex items-center justify-between gap-2 px-3.5 pt-2 pb-0.5 shrink-0 z-10">
           <button
             type="button"
             onClick={onExpandNav}
@@ -618,12 +609,12 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
         </div>
 
         {/* Real free interactive satellite map seated inside the titanium glass dome */}
-        <div className="relative flex-1 min-h-0 w-full flex items-center justify-center px-2 py-1">
+        <div className="relative flex-1 min-h-0 w-full flex items-center justify-center px-1.5 py-0.5 overflow-hidden">
           {glassDomeMap}
         </div>
 
         {/* Footer strip */}
-        <div className="flex items-center justify-between gap-2 px-4 py-2 border-t border-white/[0.06] shrink-0">
+        <div className="flex items-center justify-between gap-2 px-3.5 py-1.5 border-t border-white/[0.06] shrink-0">
           <button
             type="button"
             onClick={onExpandNav}

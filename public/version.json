@@ -1,8 +1,8 @@
 {
-  "version": "1.0.5",
-  "build": 105,
+  "version": "1.0.8",
+  "build": 108,
   "channel": "stable",
   "releaseDate": "2026-12-31",
-  "releaseNotes": "Made the Most Used Apps box swipeable left or right to open a compact YouTube Kids mini-screen right inside the dashboard without leaving the launcher, with real kid-safe video presets and paste-any-link support.",
+  "releaseNotes": "Renamed Car Temp to Outside Temp and added native Android CANBUS broadcast listener to pull outside ambient temperature directly from the Camry head unit.",
   "githubRepo": ""
 }

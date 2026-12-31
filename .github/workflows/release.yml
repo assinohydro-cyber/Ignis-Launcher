@@ -158,6 +158,44 @@ jobs:
           cp -r dist/* android/app/src/main/assets/www/
           echo "sdk.dir=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}" > android/local.properties
 
+          # Generate real Android launcher icons (ic_launcher.png + ic_launcher_round.png) from Ignis logo
+          if [ -f "public/assets/ignis-icon.jpg" ]; then
+            python3 -c "import PIL" 2>/dev/null || python3 -m pip install --break-system-packages --quiet pillow 2>/dev/null || pip3 install --quiet pillow 2>/dev/null || true
+            python3 - << 'PYEOF'
+          import os
+          from PIL import Image, ImageDraw
+
+          src = Image.open("public/assets/ignis-icon.jpg").convert("RGBA")
+          w, h = src.size
+          side = min(w, h)
+          left = (w - side) // 2
+          top = (h - side) // 2
+          sq = src.crop((left, top, left + side, top + side))
+
+          densities = {
+              "mdpi": 48,
+              "hdpi": 72,
+              "xhdpi": 96,
+              "xxhdpi": 144,
+              "xxxhdpi": 192,
+          }
+          for name, size in densities.items():
+              out_dir = f"android/app/src/main/res/mipmap-{name}"
+              os.makedirs(out_dir, exist_ok=True)
+              resized = sq.resize((size, size), Image.LANCZOS)
+              resized.save(os.path.join(out_dir, "ic_launcher.png"), "PNG")
+
+              mask = Image.new("L", (size * 4, size * 4), 0)
+              draw = ImageDraw.Draw(mask)
+              draw.ellipse((0, 0, size * 4 - 1, size * 4 - 1), fill=255)
+              mask = mask.resize((size, size), Image.LANCZOS)
+              round_img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+              round_img.paste(resized, (0, 0), mask)
+              round_img.save(os.path.join(out_dir, "ic_launcher_round.png"), "PNG")
+          print("Generated Android mipmap icons for all densities.")
+          PYEOF
+          fi
+
           cat << 'EOF' > android/settings.gradle.kts
           pluginManagement {
               repositories {
@@ -292,15 +330,25 @@ jobs:
               <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
               <uses-permission android:name="android.permission.BLUETOOTH" />
               <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
               <uses-permission android:name="android.permission.WAKE_LOCK" />
               <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+              <queries>
+                  <package android:name="com.google.android.apps.youtube.kids" />
+                  <package android:name="com.google.android.apps.maps" />
+                  <package android:name="com.waze" />
+                  <package android:name="net.osmand" />
+              </queries>
+
               <application
                   android:allowBackup="true"
                   android:hardwareAccelerated="true"
                   android:largeHeap="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"
                   android:label="Ignis Launcher"
                   android:usesCleartextTraffic="false"
                   android:theme="@style/IgnisTheme">
@@ -603,6 +651,8 @@ jobs:
               private lateinit var webView: WebView
               private var startupPlayer: MediaPlayer? = null
               private val bgColor = Color.parseColor("#101114")
+              private var canbusTempReceiver: android.content.BroadcastReceiver? = null
+              private var lastOutsideTempC: Double? = null
 
               inner class IgnisNativeBridge {
                   @JavascriptInterface
@@ -640,6 +690,141 @@ jobs:
                           put("model", Build.MODEL)
                           put("abi", Build.SUPPORTED_ABIS.firstOrNull() ?: "armeabi-v7a")
                           put("version", "${VER}")
+                      }.toString()
+                  }
+
+                  @JavascriptInterface
+                  fun launchApp(packageName: String): Boolean {
+                      var launched = false
+                      val clean = packageName.trim()
+                      if (clean.isBlank()) return false
+                      runOnUiThread {
+                          try {
+                              val intent = packageManager.getLaunchIntentForPackage(clean)
+                              if (intent != null) {
+                                  intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                  startActivity(intent)
+                                  launched = true
+                              }
+                          } catch (_: Exception) {}
+                      }
+                      return try {
+                          packageManager.getLaunchIntentForPackage(clean) != null || launched
+                      } catch (_: Exception) {
+                          false
+                      }
+                  }
+
+                  @JavascriptInterface
+                  fun launchAppInBounds(
+                      packageName: String,
+                      leftRatio: Double,
+                      topRatio: Double,
+                      rightRatio: Double,
+                      bottomRatio: Double
+                  ): Boolean {
+                      val clean = packageName.trim()
+                      if (clean.isBlank()) return false
+                      val hasApp = try {
+                          packageManager.getLaunchIntentForPackage(clean) != null
+                      } catch (_: Exception) {
+                          false
+                      }
+                      if (!hasApp) return false
+
+                      runOnUiThread {
+                          try {
+                              val intent = packageManager.getLaunchIntentForPackage(clean) ?: return@runOnUiThread
+                              intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                                  val loc = IntArray(2)
+                                  webView.getLocationOnScreen(loc)
+                                  val w = webView.width.coerceAtLeast(1)
+                                  val h = webView.height.coerceAtLeast(1)
+                                  val left = loc[0] + (leftRatio.coerceIn(0.0, 1.0) * w).toInt()
+                                  val top = loc[1] + (topRatio.coerceIn(0.0, 1.0) * h).toInt()
+                                  val right = loc[0] + (rightRatio.coerceIn(0.0, 1.0) * w).toInt()
+                                  val bottom = loc[1] + (bottomRatio.coerceIn(0.0, 1.0) * h).toInt()
+
+                                  val opts = android.app.ActivityOptions.makeBasic()
+                                  opts.setLaunchBounds(android.graphics.Rect(left, top, right.coerceAtLeast(left + 120), bottom.coerceAtLeast(top + 120)))
+                                  // Request freeform/floating window mode (works when Freeform Windows is enabled on Android)
+                                  try {
+                                      val setMode = opts.javaClass.getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
+                                      // WindowConfiguration.WINDOWING_MODE_FREEFORM == 5
+                                      setMode.invoke(opts, 5)
+                                  } catch (_: Exception) {}
+                                  intent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                                  startActivity(intent, opts.toBundle())
+                              } else {
+                                  startActivity(intent)
+                              }
+                          } catch (_: Exception) {
+                              try {
+                                  val fallback = packageManager.getLaunchIntentForPackage(clean)
+                                  if (fallback != null) {
+                                      fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                      startActivity(fallback)
+                                  }
+                              } catch (_: Exception) {}
+                          }
+                      }
+                      return true
+                  }
+
+                  @JavascriptInterface
+                  fun openWifiSettings() {
+                      runOnUiThread {
+                          try {
+                              startActivity(Intent(android.provider.Settings.ACTION_WIFI_SETTINGS).apply {
+                                  addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                              })
+                          } catch (_: Exception) {}
+                      }
+                  }
+
+                  @JavascriptInterface
+                  fun openBluetoothSettings() {
+                      runOnUiThread {
+                          try {
+                              startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS).apply {
+                                  addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                              })
+                          } catch (_: Exception) {}
+                      }
+                  }
+
+                  @JavascriptInterface
+                  fun getConnectivityStatus(): String {
+                      var wifiConnected = false
+                      var bluetoothConnected = false
+                      try {
+                          val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                          if (cm != null) {
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                  val net = cm.activeNetwork
+                                  val caps = if (net != null) cm.getNetworkCapabilities(net) else null
+                                  wifiConnected = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+                              } else {
+                                  @Suppress("DEPRECATION")
+                                  wifiConnected = cm.getNetworkInfo(android.net.ConnectivityManager.TYPE_WIFI)?.isConnected == true
+                              }
+                          }
+                      } catch (_: Exception) {}
+                      try {
+                          val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager
+                          val adapter = bm?.adapter
+                          if (adapter != null && adapter.isEnabled) {
+                              val headsetState = adapter.getProfileConnectionState(android.bluetooth.BluetoothProfile.HEADSET)
+                              val a2dpState = adapter.getProfileConnectionState(android.bluetooth.BluetoothProfile.A2DP)
+                              bluetoothConnected =
+                                  headsetState == android.bluetooth.BluetoothProfile.STATE_CONNECTED ||
+                                  a2dpState == android.bluetooth.BluetoothProfile.STATE_CONNECTED
+                          }
+                      } catch (_: Exception) {}
+                      return JSONObject().apply {
+                          put("wifiConnected", wifiConnected)
+                          put("bluetoothConnected", bluetoothConnected)
                       }.toString()
                   }
               }
@@ -757,6 +942,7 @@ jobs:
                   // Serve bundled dist/ over a secure HTTPS origin so ES modules, fetch, & GPS work cleanly
                   webView.loadUrl("https://appassets.androidplatform.net/index.html")
                   playStartupMp3()
+                  registerCanbusOutsideTempReceiver()
                   AutoUpdater.startAutoCheckLoop(this, "${VER}")
 
                   // Request runtime permissions gently without blocking initial dark UI paint
@@ -876,12 +1062,69 @@ jobs:
                   } catch (_: Exception) {}
               }
 
+              private fun registerCanbusOutsideTempReceiver() {
+                  if (canbusTempReceiver != null) return
+                  val filter = android.content.IntentFilter().apply {
+                      addAction("com.ts.can.OUTSIDE_TEMP")
+                      addAction("com.ts.action.OUTSIDE_TEMP")
+                      addAction("com.tw.car.OUTSIDE_TEMP")
+                      addAction("com.tw.action.MCU_DATA")
+                      addAction("com.syu.canbus.OUTSIDE_TEMP")
+                      addAction("com.nwd.action.ACTION_MCU_TEMP")
+                      addAction("com.xyauto.can.OUTSIDE_TEMP")
+                      addAction("android.intent.action.CAR_OUTSIDE_TEMP")
+                  }
+                  val keys = listOf("temp", "outside_temp", "out_temp", "ambient_temp", "tempC", "temperature", "value")
+                  val receiver = object : android.content.BroadcastReceiver() {
+                      override fun onReceive(context: Context?, intent: Intent?) {
+                          val extras = intent?.extras ?: return
+                          var parsed: Double? = null
+                          for (k in keys) {
+                              if (!extras.containsKey(k)) continue
+                              val raw = extras.get(k)
+                              parsed = when (raw) {
+                                  is Double -> raw
+                                  is Float -> raw.toDouble()
+                                  is Int -> raw.toDouble()
+                                  is Long -> raw.toDouble()
+                                  is String -> raw.replace("[^0-9.-]".toRegex(), "").toDoubleOrNull()
+                                  else -> null
+                              }
+                              if (parsed != null) break
+                          }
+                          val tempVal = parsed ?: return
+                          if (tempVal < -50.0 || tempVal > 75.0) return
+                          lastOutsideTempC = tempVal
+                          if (::webView.isInitialized) {
+                              webView.post {
+                                  webView.evaluateJavascript(
+                                      "window.IgnisCarBridge && window.IgnisCarBridge.updateVehicle({ tempC: \$tempVal });",
+                                      null
+                                  )
+                              }
+                          }
+                      }
+                  }
+                  canbusTempReceiver = receiver
+                  try {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                          registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+                      } else {
+                          registerReceiver(receiver, filter)
+                      }
+                  } catch (_: Exception) {}
+              }
+
               @Deprecated("Deprecated in Java")
               override fun onBackPressed() {
                   // Keep Ignis Launcher pinned as home launcher
               }
 
               override fun onDestroy() {
+                  canbusTempReceiver?.let {
+                      try { unregisterReceiver(it) } catch (_: Exception) {}
+                  }
+                  canbusTempReceiver = null
                   startupPlayer?.release()
                   if (::webView.isInitialized) {
                       webView.destroy()

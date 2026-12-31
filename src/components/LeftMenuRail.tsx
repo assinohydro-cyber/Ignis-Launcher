@@ -1,12 +1,15 @@
 import React from 'react';
 import {
-  Home,
+  Bluetooth,
   Compass,
+  Flame,
+  Home,
+  LayoutGrid,
   Music2,
   Phone,
-  LayoutGrid,
-  Sun,
   Power,
+  Sun,
+  Wifi,
 } from 'lucide-react';
 import { LauncherTab } from '../types/launcher';
 
@@ -15,6 +18,11 @@ interface LeftMenuRailProps {
   onSelectTab: (tab: LauncherTab | 'apps') => void;
   onToggleGlow: () => void;
   onTriggerStartSequence: () => void;
+  onOpenSpeedometer: () => void;
+  onOpenWifi: () => void;
+  onOpenBluetooth: () => void;
+  wifiConnected: boolean;
+  bluetoothConnected: boolean;
   isPlaying: boolean;
 }
 
@@ -34,6 +42,11 @@ export const LeftMenuRail: React.FC<LeftMenuRailProps> = ({
   onSelectTab,
   onToggleGlow,
   onTriggerStartSequence,
+  onOpenSpeedometer,
+  onOpenWifi,
+  onOpenBluetooth,
+  wifiConnected,
+  bluetoothConnected,
   isPlaying,
 }) => {
   const handleItemClick = (id: 'nav' | 'music' | 'phone' | 'apps') => {
@@ -46,50 +59,124 @@ export const LeftMenuRail: React.FC<LeftMenuRailProps> = ({
 
   return (
     <>
-      {/* Exact 4-icon borderless left navigation strip matching reference photo */}
+      {/* Borderless left rail: clicking empty strip opens full-screen fiery speedometer */}
       <aside
         aria-label="Car menu"
-        className="hidden md:flex flex-col justify-between items-center w-[88px] lg:w-[94px] shrink-0 h-full bg-transparent py-6 px-2 select-none z-20"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) {
+            onOpenSpeedometer();
+          }
+        }}
+        title="Tap strip to open live fiery speedometer"
+        className="hidden md:flex flex-col justify-between items-center w-[90px] lg:w-[96px] shrink-0 h-full bg-transparent py-4 px-2 select-none z-20 cursor-pointer"
       >
-        <div className="flex flex-col items-center gap-4 w-full mt-14 lg:mt-16">
-          {MENU_ITEMS.map(({ id, label, Icon }) => {
-            const active = activeTab === id || (id === 'nav' && activeTab === 'home');
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => handleItemClick(id)}
-                className={`relative w-full min-h-[68px] rounded-2xl flex flex-col items-center justify-center gap-1.5 transition-all duration-150 cursor-pointer active:scale-[0.96] ${
-                  active ? 'text-[#f0f2f5]' : 'text-white/55 hover:text-white/90'
-                }`}
-              >
-                <div
-                  className={`w-[44px] h-[44px] rounded-full flex items-center justify-center transition-colors ${
-                    active
-                      ? 'bg-[#dfe3e8] text-[#17191d] shadow-[0_4px_16px_rgba(0,0,0,0.34)]'
-                      : 'bg-transparent hover:bg-white/[0.07]'
-                  }`}
-                >
-                  <Icon className="w-[20px] h-[20px]" />
-                </div>
-                <span className="text-[11px] font-medium tracking-[0.01em] leading-none whitespace-nowrap">
-                  {label}
-                </span>
-                {id === 'music' && isPlaying && !active && (
-                  <span className="text-[9px] font-mono text-[#7cc8eb] leading-none">
-                    Playing
-                  </span>
-                )}
-              </button>
-            );
-          })}
+        {/* Top spacer for exact vertical centering of Wi-Fi/BT + menu */}
+        <div
+          onClick={onOpenSpeedometer}
+          className="w-full flex-1 flex items-start justify-center pt-1"
+        >
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenSpeedometer();
+            }}
+            title="Open live fiery speedometer"
+            aria-label="Open live fiery speedometer"
+            className="w-[34px] h-[34px] rounded-full hover:bg-white/[0.08] text-[#ff9338]/75 hover:text-[#ffb763] flex items-center justify-center transition-colors cursor-pointer"
+          >
+            <Flame className="w-[16px] h-[16px]" />
+          </button>
         </div>
 
-        <div className="flex flex-col items-center gap-2 w-full pb-1">
+        {/* Exact vertical middle: Horizontal Wi-Fi & Bluetooth icons above centered vertical Menu */}
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="flex flex-col items-center gap-3 w-full cursor-default"
+        >
+          {/* Smaller horizontal Wi-Fi & Bluetooth status icons */}
+          <div className="flex items-center justify-center gap-2 w-full pb-1">
+            <button
+              type="button"
+              onClick={onOpenWifi}
+              title={wifiConnected ? 'Wi-Fi connected · Open Wi-Fi' : 'Wi-Fi disconnected · Open Wi-Fi'}
+              aria-label={wifiConnected ? 'Wi-Fi connected' : 'Wi-Fi disconnected'}
+              className={`w-[32px] h-[32px] rounded-full flex items-center justify-center transition-colors cursor-pointer hover:bg-white/[0.09] active:scale-95 ${
+                wifiConnected ? 'text-white' : 'text-white/35'
+              }`}
+            >
+              <Wifi className="w-[15px] h-[15px]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenBluetooth}
+              title={
+                bluetoothConnected
+                  ? 'Bluetooth connected · Open Bluetooth'
+                  : 'Bluetooth disconnected · Open Bluetooth'
+              }
+              aria-label={bluetoothConnected ? 'Bluetooth connected' : 'Bluetooth disconnected'}
+              className={`w-[32px] h-[32px] rounded-full flex items-center justify-center transition-colors cursor-pointer hover:bg-white/[0.09] active:scale-95 ${
+                bluetoothConnected ? 'text-white' : 'text-white/35'
+              }`}
+            >
+              <Bluetooth className="w-[15px] h-[15px]" />
+            </button>
+          </div>
+
+          {/* Centered vertical Navigation, Music, Phone, Apps */}
+          <div className="flex flex-col items-center gap-3 w-full">
+            {MENU_ITEMS.map(({ id, label, Icon }) => {
+              const active = activeTab === id || (id === 'nav' && activeTab === 'home');
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => handleItemClick(id)}
+                  className={`relative w-full min-h-[60px] rounded-2xl flex flex-col items-center justify-center gap-1.5 transition-all duration-150 cursor-pointer active:scale-[0.96] ${
+                    active ? 'text-[#f0f2f5]' : 'text-white/55 hover:text-white/90'
+                  }`}
+                >
+                  <div
+                    className={`w-[42px] h-[42px] rounded-full flex items-center justify-center transition-colors ${
+                      active
+                        ? 'bg-[#dfe3e8] text-[#17191d] shadow-[0_4px_16px_rgba(0,0,0,0.34)]'
+                        : 'bg-transparent hover:bg-white/[0.07]'
+                    }`}
+                  >
+                    <Icon className="w-[19px] h-[19px]" />
+                  </div>
+                  <span className="text-[11px] font-medium tracking-[0.01em] leading-none whitespace-nowrap">
+                    {label}
+                  </span>
+                  {id === 'music' && isPlaying && !active && (
+                    <span className="text-[9px] font-mono text-[#7cc8eb] leading-none">
+                      Playing
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Bottom utility spacer (also clickable for fiery speedometer) */}
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              onOpenSpeedometer();
+            }
+          }}
+          className="flex-1 flex flex-col items-center justify-end gap-2 w-full pb-1"
+        >
           {activeTab !== 'home' && (
             <button
               type="button"
-              onClick={() => onSelectTab('home')}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectTab('home');
+              }}
               title="Back to Home screen"
               aria-label="Back to Home screen"
               className="min-w-[40px] h-[34px] px-2.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-white/80 hover:text-white flex items-center justify-center gap-1 transition-colors cursor-pointer"
@@ -97,7 +184,10 @@ export const LeftMenuRail: React.FC<LeftMenuRailProps> = ({
               <Home className="w-[15px] h-[15px]" />
             </button>
           )}
-          <div className="flex items-center justify-center gap-1.5 w-full">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex items-center justify-center gap-1.5 w-full"
+          >
             <button
               type="button"
               onClick={onToggleGlow}
@@ -105,7 +195,7 @@ export const LeftMenuRail: React.FC<LeftMenuRailProps> = ({
               aria-label="Toggle studio lighting"
               className="w-[34px] h-[34px] rounded-full hover:bg-white/[0.07] text-white/35 hover:text-white/80 flex items-center justify-center transition-colors cursor-pointer"
             >
-              <Sun className="w-[17px] h-[17px]" />
+              <Sun className="w-[16px] h-[16px]" />
             </button>
             <button
               type="button"
@@ -114,7 +204,7 @@ export const LeftMenuRail: React.FC<LeftMenuRailProps> = ({
               aria-label="Replay car startup sequence"
               className="w-[34px] h-[34px] rounded-full hover:bg-white/[0.07] text-white/35 hover:text-white/80 flex items-center justify-center transition-colors cursor-pointer"
             >
-              <Power className="w-[16px] h-[16px]" />
+              <Power className="w-[15px] h-[15px]" />
             </button>
           </div>
         </div>

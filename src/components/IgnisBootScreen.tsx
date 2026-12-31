@@ -661,7 +661,7 @@ export const IgnisBootScreen: React.FC<IgnisBootScreenProps> = ({
         onUserInteract?.();
         finishBoot();
       }}
-      className={`fixed inset-0 z-50 bg-[#000000] flex items-center justify-center overflow-hidden cursor-pointer select-none transition-opacity duration-600 ${
+      className={`fixed inset-0 z-[99999] bg-[#000000] flex items-center justify-center overflow-hidden cursor-pointer select-none transition-opacity duration-600 ${
         fading ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
     >

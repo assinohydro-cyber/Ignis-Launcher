@@ -1,0 +1,181 @@
+export interface CarTelemetry {
+  outsideTempC: number | null;
+  fuelRateLph: number | null;
+  speedKmh: number | null;
+  source: 'car' | 'none';
+  updatedAt: number | null;
+}
+
+export interface ConnectivityStatus {
+  wifiConnected: boolean;
+  bluetoothConnected: boolean;
+}
+
+export interface IgnisNativeBridgeApi {
+  onRouteChanged?: (label: string, distanceKm: number, etaMin: number) => void;
+  onNavigationStopped?: () => void;
+  onGlobeTapped?: () => void;
+  getDeviceInfo?: () => string;
+  launchApp?: (packageName: string) => boolean;
+  launchAppInBounds?: (
+    packageName: string,
+    leftRatio: number,
+    topRatio: number,
+    rightRatio: number,
+    bottomRatio: number
+  ) => boolean;
+  openWifiSettings?: () => void;
+  openBluetoothSettings?: () => void;
+  getConnectivityStatus?: () => string;
+  getCarTelemetry?: () => string;
+  openExternalNav?: (url: string) => void;
+  checkForUpdatesNow?: () => void;
+}
+
+export interface MiniScreenBounds {
+  leftRatio: number;
+  topRatio: number;
+  rightRatio: number;
+  bottomRatio: number;
+}
+
+interface IgnisCarBridgeGlobal {
+  updateVehicle: (payload: {
+    tempC?: number | null;
+    fuelRateLph?: number | null;
+    speedKmh?: number | null;
+  }) => void;
+  updateConnectivity: (payload: Partial<ConnectivityStatus>) => void;
+}
+
+declare global {
+  interface Window {
+    IgnisNativeBridge?: IgnisNativeBridgeApi;
+    IgnisCarBridge?: IgnisCarBridgeGlobal;
+  }
+}
+
+export const YOUTUBE_KIDS_PACKAGE = 'com.google.android.apps.youtube.kids';
+export const YOUTUBE_KIDS_WEB_URL = 'https://www.youtubekids.com/';
+
+export function getNativeBridge(): IgnisNativeBridgeApi | null {
+  if (typeof window === 'undefined') return null;
+  return window.IgnisNativeBridge ?? null;
+}
+
+export function readConnectivityStatus(): ConnectivityStatus {
+  const bridge = getNativeBridge();
+  if (bridge?.getConnectivityStatus) {
+    try {
+      const parsed = JSON.parse(bridge.getConnectivityStatus()) as Partial<ConnectivityStatus>;
+      return {
+        wifiConnected: Boolean(parsed.wifiConnected),
+        bluetoothConnected: Boolean(parsed.bluetoothConnected),
+      };
+    } catch {
+      // Fall through to browser detection
+    }
+  }
+  return {
+    wifiConnected: typeof navigator !== 'undefined' ? navigator.onLine !== false : false,
+    bluetoothConnected: false,
+  };
+}
+
+export function openWifiScreen(): boolean {
+  const bridge = getNativeBridge();
+  if (bridge?.openWifiSettings) {
+    try {
+      bridge.openWifiSettings();
+      return true;
+    } catch {
+      // Fall through
+    }
+  }
+  return false;
+}
+
+export function openBluetoothScreen(): boolean {
+  const bridge = getNativeBridge();
+  if (bridge?.openBluetoothSettings) {
+    try {
+      bridge.openBluetoothSettings();
+      return true;
+    } catch {
+      // Fall through
+    }
+  }
+  return false;
+}
+
+/**
+ * Launches the native YouTube Kids app installed on the Android head unit.
+ * When mini-screen bounds are supplied and the head unit supports Android Freeform /
+ * Multi-Window mode, Android opens YouTube Kids directly inside that mini-screen box.
+ */
+export function launchYouTubeKidsApp(bounds?: MiniScreenBounds): 'freeform' | 'native' | 'intent' | 'web' {
+  const bridge = getNativeBridge();
+  if (bounds && bridge?.launchAppInBounds) {
+    try {
+      const ok = bridge.launchAppInBounds(
+        YOUTUBE_KIDS_PACKAGE,
+        bounds.leftRatio,
+        bounds.topRatio,
+        bounds.rightRatio,
+        bounds.bottomRatio
+      );
+      if (ok) return 'freeform';
+    } catch {
+      // Fall through to standard launch
+    }
+  }
+
+  if (bridge?.launchApp) {
+    try {
+      const ok = bridge.launchApp(YOUTUBE_KIDS_PACKAGE);
+      if (ok) return 'native';
+    } catch {
+      // Fall through
+    }
+  }
+
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const isAndroid = /android/i.test(ua);
+  if (isAndroid) {
+    const intentUrl = `intent://#Intent;package=${YOUTUBE_KIDS_PACKAGE};scheme=https;S.browser_fallback_url=${encodeURIComponent(
+      YOUTUBE_KIDS_WEB_URL
+    )};end;`;
+    window.location.href = intentUrl;
+    return 'intent';
+  }
+
+  window.open(YOUTUBE_KIDS_WEB_URL, '_blank', 'noopener,noreferrer');
+  return 'web';
+}
+
+/**
+ * Estimates realistic instantaneous fuel consumption rate (L/hour) for a
+ * Toyota Camry 2.5L based on live speed (km/h) and drive mode when the vehicle
+ * CANBUS/OBD fuel-rate PID isn't reporting directly.
+ */
+export function estimateFuelRateLph(
+  speedKmh: number,
+  driveMode: 'SPORT' | 'NORMAL' | 'ECO'
+): number {
+  const modeFactor = driveMode === 'SPORT' ? 1.14 : driveMode === 'ECO' ? 0.9 : 1.0;
+  const v = Math.max(0, speedKmh);
+  if (v < 2) {
+    // Idle 2.5L engine burn ~0.80 L/h
+    return 0.8 * modeFactor;
+  }
+  // Approximate fuel economy (L/100km): higher in slow traffic, lowest around 80-95 km/h, rising at highway speeds
+  const baseLPer100 =
+    v < 35
+      ? 11.4 - (v / 35) * 2.8
+      : v < 95
+      ? 8.6 - ((v - 35) / 60) * 2.1
+      : 6.5 + Math.pow((v - 95) / 45, 1.45) * 2.4;
+
+  const lph = (baseLPer100 * v) / 100;
+  return Math.max(0.8, lph) * modeFactor;
+}

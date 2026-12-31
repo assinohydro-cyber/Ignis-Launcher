@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Clock,
+  Fuel,
   Gauge,
   Thermometer,
   Volume2,
@@ -37,6 +38,14 @@ import { EqView, SettingsView } from './components/EqSettingsView';
 import { AppsView } from './components/AppsView';
 import { IgnisBootScreen } from './components/IgnisBootScreen';
 import { AppsKidsWidget } from './components/AppsKidsWidget';
+import { FierySpeedometer } from './components/FierySpeedometer';
+import {
+  ConnectivityStatus,
+  estimateFuelRateLph,
+  openBluetoothScreen,
+  openWifiScreen,
+  readConnectivityStatus,
+} from './utils/carBridge';
 import {
   UpdateState,
   checkForLauncherUpdate,
@@ -113,6 +122,13 @@ export default function App() {
   const [carGlow, setCarGlow] = useState(true);
   const [driveMode, setDriveMode] = useState<'SPORT' | 'NORMAL' | 'ECO'>('SPORT');
   const [outsideTempC, setOutsideTempC] = useState<number | null>(null);
+  const [carFuelRateLph, setCarFuelRateLph] = useState<number | null>(null);
+  const [carSpeedKmh, setCarSpeedKmh] = useState<number | null>(null);
+  const [fuelUsedL, setFuelUsedL] = useState<number>(0);
+  const [speedometerOpen, setSpeedometerOpen] = useState(false);
+  const [connectivity, setConnectivity] = useState<ConnectivityStatus>(() =>
+    readConnectivityStatus()
+  );
   const [tripResetKey, setTripResetKey] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
   const [carImageFailed, setCarImageFailed] = useState(false);
@@ -162,31 +178,73 @@ export default function App() {
     return () => window.clearInterval(id);
   }, []);
 
-  // Fetch real live outside ambient temperature for current GPS coordinates (falls back cleanly to "—" offline)
+  // Native car telemetry bridge (outside temp, fuel rate, speed directly from vehicle CAN/OBD — NO internet weather!)
   useEffect(() => {
-    const controller = new AbortController();
-    const fetchTemp = async () => {
-      try {
-        const res = await fetch(
-          `https://api.open-meteo.com/v1/forecast?latitude=${gps.lat.toFixed(4)}&longitude=${gps.lng.toFixed(4)}&current=temperature_2m`,
-          { signal: controller.signal }
-        );
-        if (!res.ok) return;
-        const data = (await res.json()) as { current?: { temperature_2m?: number } };
-        if (typeof data?.current?.temperature_2m === 'number') {
-          setOutsideTempC(data.current.temperature_2m);
+    window.IgnisCarBridge = {
+      updateVehicle: (payload) => {
+        if (typeof payload.tempC === 'number' && Number.isFinite(payload.tempC)) {
+          setOutsideTempC(payload.tempC);
         }
-      } catch {
-        // Stay silently on "—" when offline or blocked
-      }
+        if (typeof payload.fuelRateLph === 'number' && Number.isFinite(payload.fuelRateLph)) {
+          setCarFuelRateLph(payload.fuelRateLph);
+        }
+        if (typeof payload.speedKmh === 'number' && Number.isFinite(payload.speedKmh)) {
+          setCarSpeedKmh(payload.speedKmh);
+        }
+      },
+      updateConnectivity: (payload) => {
+        setConnectivity((prev) => ({
+          wifiConnected:
+            typeof payload.wifiConnected === 'boolean'
+              ? payload.wifiConnected
+              : prev.wifiConnected,
+          bluetoothConnected:
+            typeof payload.bluetoothConnected === 'boolean'
+              ? payload.bluetoothConnected
+              : prev.bluetoothConnected,
+        }));
+      },
     };
-    void fetchTemp();
-    const interval = window.setInterval(() => void fetchTemp(), 10 * 60 * 1000);
     return () => {
-      controller.abort();
-      window.clearInterval(interval);
+      delete window.IgnisCarBridge;
     };
-  }, [gps.lat, gps.lng]);
+  }, []);
+
+  // Poll Android Wi-Fi & Bluetooth status so left-rail icons stay white (connected) or gray (disconnected)
+  useEffect(() => {
+    const syncConn = () => setConnectivity(readConnectivityStatus());
+    syncConn();
+    const id = window.setInterval(syncConn, 4000);
+    window.addEventListener('online', syncConn);
+    window.addEventListener('offline', syncConn);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('online', syncConn);
+      window.removeEventListener('offline', syncConn);
+    };
+  }, []);
+
+  // Live petrol consumption integrator for the current drive (prefers car fuel PID, otherwise Camry 2.5L estimate)
+  const liveSpeedKmh = carSpeedKmh !== null ? carSpeedKmh : gps.speedKmh;
+  const liveSpeedRef = useRef(liveSpeedKmh);
+  const carFuelRateRef = useRef(carFuelRateLph);
+  const driveModeRef = useRef(driveMode);
+  liveSpeedRef.current = liveSpeedKmh;
+  carFuelRateRef.current = carFuelRateLph;
+  driveModeRef.current = driveMode;
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const rateLph =
+        carFuelRateRef.current !== null
+          ? carFuelRateRef.current
+          : estimateFuelRateLph(liveSpeedRef.current, driveModeRef.current);
+      if (rateLph > 0) {
+        setFuelUsedL((prev) => prev + rateLph / 3600);
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
   // Automatic zero-click GitHub release & version updater
   const runUpdateCheck = useCallback(
@@ -618,8 +676,23 @@ export default function App() {
 
   const handleResetTripTimer = () => {
     sessionStartRef.current = Date.now();
+    setFuelUsedL(0);
     setTripResetKey((k) => k + 1);
-    showToast('Drive time reset');
+    showToast('Drive time & petrol counter reset');
+  };
+
+  const handleOpenWifi = () => {
+    if (!openWifiScreen()) {
+      setActiveTab('settings');
+      showToast('Open Wi-Fi settings on Android head unit');
+    }
+  };
+
+  const handleOpenBluetooth = () => {
+    if (!openBluetoothScreen()) {
+      setActiveTab('phone');
+      showToast('Open Bluetooth settings on Android head unit');
+    }
   };
 
   const cycleDriveMode = () => {
@@ -661,11 +734,21 @@ export default function App() {
       />
 
       {/* Seamless borderless left car menu rail */}
+      <div
+        className={`flex-1 flex flex-col md:flex-row w-full h-full overflow-hidden ${
+          bootBanner ? 'invisible pointer-events-none' : ''
+        }`}
+      >
       <LeftMenuRail
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         onToggleGlow={() => setCarGlow((g) => !g)}
         onTriggerStartSequence={() => void triggerCarStartSequence()}
+        onOpenSpeedometer={() => setSpeedometerOpen(true)}
+        onOpenWifi={handleOpenWifi}
+        onOpenBluetooth={handleOpenBluetooth}
+        wifiConnected={connectivity.wifiConnected}
+        bluetoothConnected={connectivity.bluetoothConnected}
         isPlaying={isPlaying}
       />
 
@@ -768,48 +851,73 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* Bottom row: Drive Time | Outside Temperature | Speed */}
-                <div className="w-full max-w-[660px] grid grid-cols-3 gap-2 sm:gap-3.5 shrink-0 pb-1">
+                {/* Bottom row: Drive Time | Petrol Used | Car Temp | Speed */}
+                <div className="w-full max-w-[700px] grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 shrink-0 pb-1">
                   <button
                     type="button"
                     onClick={handleResetTripTimer}
-                    title="Tap to reset drive time"
-                    className="dash-stat-pill hover:bg-white/[0.07] active:scale-[0.98] rounded-[20px] sm:rounded-[24px] px-2.5 sm:px-5 py-3 sm:py-3.5 flex flex-col sm:flex-row items-center gap-1.5 sm:gap-3.5 min-w-0 text-center sm:text-left transition-all cursor-pointer"
+                    title="Tap to reset drive time & petrol used"
+                    className="dash-stat-pill hover:bg-white/[0.07] active:scale-[0.98] rounded-[20px] sm:rounded-[22px] px-3 sm:px-3.5 py-2.5 sm:py-3 flex items-center gap-2.5 min-w-0 text-left transition-all cursor-pointer"
                   >
-                    <Clock className="w-4 h-4 sm:w-[19px] sm:h-[19px] text-white/60 shrink-0" />
+                    <Clock className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-white/60 shrink-0" />
                     <div className="min-w-0 w-full">
-                      <div className="font-display text-[14px] sm:text-[17px] lg:text-[18px] font-medium text-[#f0f2f5] leading-tight tabular-nums whitespace-nowrap">
+                      <div className="font-display text-[14px] sm:text-[16px] font-medium text-[#f0f2f5] leading-tight tabular-nums whitespace-nowrap">
                         {driveMinutes} min
                       </div>
-                      <div className="text-[9px] sm:text-[10px] tracking-[0.06em] uppercase text-white/40 whitespace-nowrap mt-0.5">
+                      <div className="text-[9px] sm:text-[10px] tracking-[0.05em] uppercase text-white/40 whitespace-nowrap mt-0.5">
                         Drive Time
                       </div>
                     </div>
                   </button>
 
-                  <div className="dash-stat-pill rounded-[20px] sm:rounded-[24px] px-2.5 sm:px-5 py-3 sm:py-3.5 flex flex-col sm:flex-row items-center gap-1.5 sm:gap-3.5 min-w-0 text-center sm:text-left">
-                    <Thermometer className="w-4 h-4 sm:w-[19px] sm:h-[19px] text-white/60 shrink-0" />
+                  <button
+                    type="button"
+                    onClick={handleResetTripTimer}
+                    title="Petrol consumed this drive · Tap to reset"
+                    className="dash-stat-pill hover:bg-white/[0.07] active:scale-[0.98] rounded-[20px] sm:rounded-[22px] px-3 sm:px-3.5 py-2.5 sm:py-3 flex items-center gap-2.5 min-w-0 text-left transition-all cursor-pointer"
+                  >
+                    <Fuel className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-[#ffad5e]/85 shrink-0" />
                     <div className="min-w-0 w-full">
-                      <div className="font-display text-[14px] sm:text-[17px] lg:text-[18px] font-medium text-[#f0f2f5] leading-tight tabular-nums whitespace-nowrap">
+                      <div className="font-display text-[14px] sm:text-[16px] font-medium text-[#f0f2f5] leading-tight tabular-nums whitespace-nowrap">
+                        {fuelUsedL.toFixed(2)} L
+                      </div>
+                      <div className="text-[9px] sm:text-[10px] tracking-[0.05em] uppercase text-white/40 whitespace-nowrap mt-0.5">
+                        Petrol Used
+                      </div>
+                    </div>
+                  </button>
+
+                  <div
+                    title="Outside temperature detected by your Camry"
+                    className="dash-stat-pill rounded-[20px] sm:rounded-[22px] px-3 sm:px-3.5 py-2.5 sm:py-3 flex items-center gap-2.5 min-w-0 text-left"
+                  >
+                    <Thermometer className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-white/60 shrink-0" />
+                    <div className="min-w-0 w-full">
+                      <div className="font-display text-[14px] sm:text-[16px] font-medium text-[#f0f2f5] leading-tight tabular-nums whitespace-nowrap">
                         {outsideTempC !== null ? `${Math.round(outsideTempC)}°C` : '—'}
                       </div>
-                      <div className="text-[9px] sm:text-[10px] tracking-[0.06em] uppercase text-white/40 whitespace-nowrap mt-0.5">
-                        Outside
+                      <div className="text-[9px] sm:text-[10px] tracking-[0.05em] uppercase text-white/40 whitespace-nowrap mt-0.5">
+                        Outside Temp
                       </div>
                     </div>
                   </div>
 
-                  <div className="dash-stat-pill rounded-[20px] sm:rounded-[24px] px-2.5 sm:px-5 py-3 sm:py-3.5 flex flex-col sm:flex-row items-center gap-1.5 sm:gap-3.5 min-w-0 text-center sm:text-left">
-                    <Gauge className="w-4 h-4 sm:w-[19px] sm:h-[19px] text-white/60 shrink-0" />
+                  <button
+                    type="button"
+                    onClick={() => setSpeedometerOpen(true)}
+                    title="Tap to open full-screen fiery speedometer"
+                    className="dash-stat-pill hover:bg-white/[0.07] active:scale-[0.98] rounded-[20px] sm:rounded-[22px] px-3 sm:px-3.5 py-2.5 sm:py-3 flex items-center gap-2.5 min-w-0 text-left transition-all cursor-pointer"
+                  >
+                    <Gauge className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-[#7ec5e2] shrink-0" />
                     <div className="min-w-0 w-full">
-                      <div className="font-display text-[14px] sm:text-[17px] lg:text-[18px] font-medium text-[#f0f2f5] leading-tight tabular-nums whitespace-nowrap">
-                        {gps.speedKmh > 0 ? gps.speedKmh : '—'}
+                      <div className="font-display text-[14px] sm:text-[16px] font-medium text-[#f0f2f5] leading-tight tabular-nums whitespace-nowrap">
+                        {liveSpeedKmh > 0 ? Math.round(liveSpeedKmh) : '—'}
                       </div>
-                      <div className="text-[9px] sm:text-[10px] tracking-[0.06em] uppercase text-white/40 whitespace-nowrap mt-0.5">
-                        KM/H · GPS
+                      <div className="text-[9px] sm:text-[10px] tracking-[0.05em] uppercase text-white/40 whitespace-nowrap mt-0.5">
+                        {prefs.unit === 'mph' ? 'MPH' : 'KM/H'}
                       </div>
                     </div>
-                  </div>
+                  </button>
                 </div>
               </div>
 
@@ -950,6 +1058,21 @@ export default function App() {
           />
         )}
       </div>
+      </div>
+
+      {/* Full-Screen Fiery Live Speedometer Overlay */}
+      {speedometerOpen && !bootBanner && (
+        <FierySpeedometer
+          speedKmh={liveSpeedKmh}
+          unit={prefs.unit}
+          driveMinutes={driveMinutes}
+          fuelUsedL={fuelUsedL}
+          outsideTempC={outsideTempC}
+          driveMode={driveMode}
+          reducedFx={prefs.ts7Optimized}
+          onClose={() => setSpeedometerOpen(false)}
+        />
+      )}
 
       {/* Ignis Fire & Sparks Boot Screen (plays on app launch and Start replay) */}
       {bootBanner && (
