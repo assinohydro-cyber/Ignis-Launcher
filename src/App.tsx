@@ -3,8 +3,10 @@ import {
   Clock,
   Fuel,
   Gauge,
+  RefreshCw,
   Thermometer,
   Volume2,
+  X,
 } from 'lucide-react';
 import {
   CAR_PHOTO_SRC,
@@ -52,6 +54,7 @@ import {
   consumeJustUpdatedNotice,
   createInitialUpdateState,
 } from './utils/autoUpdater';
+import { compareSemver } from './config/version';
 
 const PREFS_KEY = 'camry-210178-prefs-v1';
 const DSP_KEY = 'camry-210178-dsp-v1';
@@ -133,6 +136,7 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [carImageFailed, setCarImageFailed] = useState(false);
   const [updateState, setUpdateState] = useState<UpdateState>(createInitialUpdateState);
+  const [updatePanelOpen, setUpdatePanelOpen] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -267,6 +271,47 @@ export default function App() {
     },
     [prefs.autoUpdateEnabled, prefs.githubRepo, showToast]
   );
+
+  // Open top-right Update panel and check version WITHOUT auto-reloading so user can compare versions first
+  const handleToggleUpdatePanel = useCallback(async () => {
+    if (updatePanelOpen) {
+      setUpdatePanelOpen(false);
+      return;
+    }
+    setUpdatePanelOpen(true);
+    setUpdateState((prev) => ({ ...prev, status: 'checking', error: null }));
+    const next = await checkForLauncherUpdate({
+      githubRepo: prefs.githubRepo,
+      autoApply: false,
+    });
+    setUpdateState(next);
+  }, [prefs.githubRepo, updatePanelOpen]);
+
+  // Apply update when user clicks the small "Update" button inside the panel
+  const handleApplyUpdate = useCallback(async () => {
+    const bridge = window.IgnisNativeBridge;
+    if (bridge?.checkForUpdatesNow) {
+      try {
+        bridge.checkForUpdatesNow();
+      } catch {
+        // Continue with web update check
+      }
+    }
+    setUpdateState((prev) => ({ ...prev, status: 'checking', error: null }));
+    const next = await checkForLauncherUpdate({
+      githubRepo: prefs.githubRepo,
+      autoApply: true,
+      onApplying: (nextVersion) => {
+        showToast(`Updating Ignis Launcher to v${nextVersion}…`);
+      },
+    });
+    setUpdateState(next);
+    if (next.status === 'up-to-date') {
+      showToast(`Already on latest version v${next.currentVersion}`);
+    } else if (next.status === 'offline') {
+      showToast('Offline · Connect Wi-Fi to update');
+    }
+  }, [prefs.githubRepo, showToast]);
 
   useEffect(() => {
     const justUpdated = consumeJustUpdatedNotice();
@@ -780,7 +825,7 @@ export default function App() {
 
               {/* Center Stage: Drive mode chip + Date/Time top → Camry middle → Drive Time | Outside | Speed bottom */}
               <div className="relative lg:col-span-8 flex flex-col justify-between items-center shrink-0 lg:h-full py-1 lg:py-2 gap-3 lg:gap-0">
-                {/* Top row: subtle mode indicator left matching photo + Date & slightly larger Time centered */}
+                {/* Top row: SPORT left + Date/Time center + UPDATE right (same style, opposite each other) */}
                 <div className="relative w-full flex items-center justify-center shrink-0 pt-1">
                   <button
                     type="button"
@@ -800,6 +845,100 @@ export default function App() {
                       {formattedTime}
                     </div>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleUpdatePanel()}
+                    title="Check app version & update"
+                    className={`hidden sm:inline-flex items-center gap-1.5 absolute right-2 top-2 px-2 py-1 rounded-full text-[11px] font-medium tracking-[0.14em] uppercase transition-colors cursor-pointer ${
+                      updatePanelOpen
+                        ? 'text-white'
+                        : 'text-white/45 hover:text-white/85'
+                    }`}
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${
+                        updateState.status === 'checking' ? 'animate-spin' : ''
+                      }`}
+                    />
+                    <span>Update</span>
+                  </button>
+
+                  {updatePanelOpen && (() => {
+                    const currentVerLabel = `v${updateState.currentVersion}`;
+                    const availableVerRaw = updateState.latestVersion || updateState.currentVersion;
+                    const availableVerLabel = `v${availableVerRaw}`;
+                    const hasNewer =
+                      updateState.status === 'updating' ||
+                      (updateState.latestVersion !== null &&
+                        compareSemver(updateState.latestVersion, updateState.currentVersion) > 0);
+                    return (
+                      <div
+                        role="dialog"
+                        aria-label="App version and update"
+                        className="absolute right-2 top-11 z-30 w-[236px] rounded-[20px] bg-[#14171d]/96 backdrop-blur-md border border-white/[0.1] shadow-[0_18px_40px_rgba(0,0,0,0.65)] p-3.5 flex flex-col gap-2.5 text-left"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium tracking-[0.08em] uppercase text-white/55">
+                            Version Check
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setUpdatePanelOpen(false)}
+                            aria-label="Close update panel"
+                            className="w-6 h-6 rounded-full hover:bg-white/[0.08] text-white/50 hover:text-white flex items-center justify-center cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="flex flex-col gap-1.5 text-[12px]">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-white/50">Current version</span>
+                            <span className="font-mono font-medium text-[#f0f2f5] tabular-nums">
+                              {currentVerLabel}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-white/50">New version</span>
+                            <span
+                              className={`font-mono font-medium tabular-nums ${
+                                updateState.status === 'offline'
+                                  ? 'text-white/45'
+                                  : hasNewer
+                                  ? 'text-[#7ec5e2]'
+                                  : 'text-[#f0f2f5]'
+                              }`}
+                            >
+                              {updateState.status === 'checking'
+                                ? 'Checking…'
+                                : updateState.status === 'offline'
+                                ? 'Offline'
+                                : availableVerLabel}
+                            </span>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={updateState.status === 'checking' || updateState.status === 'offline' || !hasNewer}
+                          onClick={() => void handleApplyUpdate()}
+                          className={`mt-0.5 w-full min-h-[34px] rounded-full text-[11px] font-semibold tracking-[0.06em] uppercase transition-colors flex items-center justify-center gap-1.5 ${
+                            hasNewer
+                              ? 'bg-[#dfe3e8] hover:bg-white text-[#15171b] cursor-pointer'
+                              : 'bg-white/[0.07] text-white/40 cursor-default'
+                          }`}
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${
+                              updateState.status === 'checking' ? 'animate-spin' : ''
+                            }`}
+                          />
+                          <span>Update</span>
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Middle: Seamless White Toyota Camry photo on matte charcoal horizon */}

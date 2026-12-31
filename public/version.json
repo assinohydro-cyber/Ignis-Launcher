@@ -1,8 +1,8 @@
 {
-  "version": "1.0.8",
-  "build": 108,
+  "version": "1.0.9",
+  "build": 109,
   "channel": "stable",
   "releaseDate": "2026-12-31",
-  "releaseNotes": "Renamed Car Temp to Outside Temp and added native Android CANBUS broadcast listener to pull outside ambient temperature directly from the Camry head unit.",
+  "releaseNotes": "Added an Update button opposite SPORT on the top row of the main screen to check current vs available version and trigger an update directly.",
   "githubRepo": ""
 }
