@@ -1,8 +1,8 @@
 {
-  "version": "1.0.19",
-  "build": 119,
+  "version": "1.0.22",
+  "build": 122,
   "channel": "stable",
   "releaseDate": "2027-01-01",
-  "releaseNotes": "Upgraded trip telemetry and fuel math with exact Double internal precision, HALF_UP 2-decimal display rounding (default 2.00 QAR/L), monotonic Drive/Stop timers with OBD/GPS speed priority and spike/reset guards, selectable OBD PID 01 5E or MAF + Trim fuel modes with 0.50–1.50x calibration, ECU/Est. indicator, and an optional Debug Telemetry overlay.",
+  "releaseNotes": "Added instant live destination search suggestions in Navigation with zero-latency offline Qatar landmarks, malls, districts, and 100+ named streets plus live OpenStreetMap Photon/Nominatim autocomplete when online. Tapping any suggestion immediately selects it and starts navigation on the 3D globe.",
   "githubRepo": ""
 }

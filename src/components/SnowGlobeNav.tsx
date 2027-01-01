@@ -25,7 +25,15 @@ import {
   buildRouteForLocation,
   fetchRealDrivingGeometry,
 } from '../utils/navRoutes';
+import {
+  EMPTY_GEOJSON,
+  OfflineGeoJsonCollection,
+  canReachOnlineMap,
+  extractQatarLandmarks,
+  loadQatarOfflineGeoJson,
+} from '../utils/offlineMapStore';
 import { FieryGaugeCanvas } from './FieryGaugeCanvas';
+import { OfflineQatarCanvas } from './OfflineQatarCanvas';
 
 // Global TypeScript contract for Kotlin -> WebView globe updates (IgnisNativeBridge lives in utils/carBridge.ts)
 interface IgnisGlobeBridgeApi {
@@ -81,9 +89,9 @@ const PROVIDER_VISUALS: Record<NavProvider, ProviderVisual> = {
 };
 
 const OPENFREEMAP_DAY_STYLE = 'https://tiles.openfreemap.org/styles/bright';
-const QATAR_OFFLINE_GEOJSON_URL = './offline-maps/qatar-3d.json';
 const MAP_DIM_STORAGE_KEY = 'ignis-map-dimension-v1';
 const MAP_STYLE_STORAGE_KEY = 'ignis-map-style-v2';
+const OFFLINE_SOURCE_ID = 'qatarOffline';
 const ROUTE_SOURCE_ID = 'ignis-route-source';
 const ROUTE_HALO_LAYER_ID = 'ignis-route-halo';
 const ROUTE_CORE_LAYER_ID = 'ignis-route-core';
@@ -95,73 +103,79 @@ const DEFAULT_3D_IDLE_CENTER = {
   lng: 51.5295,
 };
 
-function buildOfflineQatarStyle(accentHex: string, show3d: boolean): StyleSpecification {
+function buildOfflineQatarStyle(
+  accentHex: string,
+  show3d: boolean,
+  data: OfflineGeoJsonCollection = EMPTY_GEOJSON
+): StyleSpecification {
   return {
     version: 8,
     sources: {
-      qatarOffline: {
+      [OFFLINE_SOURCE_ID]: {
         type: 'geojson',
-        data: QATAR_OFFLINE_GEOJSON_URL,
+        // Pass parsed GeoJSON directly on main thread so MapLibre NEVER fails fetching
+        // a relative URL inside a blob-URL WebWorker on Android WebView when offline.
+        data: data as unknown as GeoJSON.FeatureCollection,
       },
     },
     layers: [
       {
         id: 'offline-bg',
         type: 'background',
-        paint: { 'background-color': '#f4f6f8' },
+        paint: { 'background-color': '#e7eef4' },
       },
       {
         id: 'offline-roads-primary-casing',
         type: 'line',
-        source: 'qatarOffline',
+        source: OFFLINE_SOURCE_ID,
         filter: ['all', ['==', ['get', 'k'], 'r'], ['==', ['get', 'c'], 3]],
         layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': '#cfd8e3', 'line-width': 3.2, 'line-opacity': 0.9 },
+        paint: { 'line-color': '#9eb2c6', 'line-width': 3.6, 'line-opacity': 0.92 },
       },
       {
         id: 'offline-roads-primary',
         type: 'line',
-        source: 'qatarOffline',
+        source: OFFLINE_SOURCE_ID,
         filter: ['all', ['==', ['get', 'k'], 'r'], ['==', ['get', 'c'], 3]],
         layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': '#ffffff', 'line-width': 1.9, 'line-opacity': 1 },
+        paint: { 'line-color': '#ffffff', 'line-width': 2.1, 'line-opacity': 1 },
       },
       {
         id: 'offline-roads-trunk-casing',
         type: 'line',
-        source: 'qatarOffline',
+        source: OFFLINE_SOURCE_ID,
         filter: ['all', ['==', ['get', 'k'], 'r'], ['==', ['get', 'c'], 2]],
         layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': '#d9b56c', 'line-width': 4.4, 'line-opacity': 0.9 },
+        paint: { 'line-color': '#d19f3d', 'line-width': 4.8, 'line-opacity': 0.95 },
       },
       {
         id: 'offline-roads-trunk',
         type: 'line',
-        source: 'qatarOffline',
+        source: OFFLINE_SOURCE_ID,
         filter: ['all', ['==', ['get', 'k'], 'r'], ['==', ['get', 'c'], 2]],
         layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': '#fde6a6', 'line-width': 3.0, 'line-opacity': 1 },
+        paint: { 'line-color': '#ffe59c', 'line-width': 3.2, 'line-opacity': 1 },
       },
       {
         id: 'offline-roads-motorway-casing',
         type: 'line',
-        source: 'qatarOffline',
+        source: OFFLINE_SOURCE_ID,
         filter: ['all', ['==', ['get', 'k'], 'r'], ['==', ['get', 'c'], 1]],
         layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': '#cf9b3a', 'line-width': 5.4, 'line-opacity': 0.95 },
+        paint: { 'line-color': '#bd811b', 'line-width': 6.0, 'line-opacity': 0.98 },
       },
       {
         id: 'offline-roads-motorway',
         type: 'line',
-        source: 'qatarOffline',
+        source: OFFLINE_SOURCE_ID,
         filter: ['all', ['==', ['get', 'k'], 'r'], ['==', ['get', 'c'], 1]],
         layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': '#ffd26f', 'line-width': 3.8, 'line-opacity': 1 },
+        paint: { 'line-color': '#ffd257', 'line-width': 4.0, 'line-opacity': 1 },
       },
       {
         id: OFFLINE_BUILDINGS_LAYER_ID,
         type: 'fill-extrusion',
-        source: 'qatarOffline',
+        source: OFFLINE_SOURCE_ID,
         filter: ['==', ['get', 'k'], 'b'],
         layout: { visibility: show3d ? 'visible' : 'none' },
         paint: {
@@ -170,21 +184,38 @@ function buildOfflineQatarStyle(accentHex: string, show3d: boolean): StyleSpecif
             ['linear'],
             ['coalesce', ['get', 'h'], 18],
             0,
-            '#e4e9f0',
+            '#dce5ef',
             35,
-            '#cfd8e4',
+            '#b8cadc',
             90,
-            '#b0c2d8',
+            '#8faec9',
             180,
             accentHex,
           ],
           'fill-extrusion-height': ['coalesce', ['get', 'h'], 18],
           'fill-extrusion-base': 0,
-          'fill-extrusion-opacity': 0.94,
+          'fill-extrusion-opacity': 0.96,
         },
       },
     ],
   };
+}
+
+function buildLandmarkLabelElement(name: string): HTMLDivElement {
+  const el = document.createElement('div');
+  el.style.pointerEvents = 'none';
+  el.style.padding = '1px 6px';
+  el.style.borderRadius = '999px';
+  el.style.background = 'rgba(255, 255, 255, 0.86)';
+  el.style.border = '1px solid rgba(15, 23, 42, 0.14)';
+  el.style.boxShadow = '0 1px 4px rgba(15, 23, 42, 0.12)';
+  el.style.color = '#1e293b';
+  el.style.fontSize = '9.5px';
+  el.style.fontWeight = '600';
+  el.style.letterSpacing = '0.01em';
+  el.style.whiteSpace = 'nowrap';
+  el.textContent = name;
+  return el;
 }
 
 const SATELLITE_HYBRID_STYLE: StyleSpecification = {
@@ -541,6 +572,8 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
   const mapRef = useRef<maplibregl.Map | null>(null);
   const carMarkerRef = useRef<maplibregl.Marker | null>(null);
   const destMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const offlineLabelMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const offlineGeoJsonRef = useRef<OfflineGeoJsonCollection | null>(null);
   const routeCoordsRef = useRef<Array<[number, number]> | null>(null);
   const routeBoundsRef = useRef<maplibregl.LngLatBounds | null>(null);
   const followPausedRef = useRef(false);
@@ -562,6 +595,10 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
   const [usingOfflineBase, setUsingOfflineBase] = useState<boolean>(
     () => typeof navigator !== 'undefined' && navigator.onLine === false
   );
+  const [onlineStyleReady, setOnlineStyleReady] = useState(false);
+  const [offlineRouteCoords, setOfflineRouteCoords] = useState<Array<[number, number]> | null>(null);
+  const [offlineDestCoords, setOfflineDestCoords] = useState<[number, number] | null>(null);
+  const [offlineRecenterSignal, setOfflineRecenterSignal] = useState(0);
   const [routeStatus, setRouteStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [webglError, setWebglError] = useState(false);
   const [liveGpsOverride, setLiveGpsOverride] = useState<{
@@ -703,36 +740,116 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
     };
   }, [originLat, originLng, carHeading, isFreeDriving]);
 
+  // Preload bundled Qatar 3D GeoJSON on the main thread right at mount so offline mode is instant
+  useEffect(() => {
+    let active = true;
+    void loadQatarOfflineGeoJson().then((data) => {
+      if (!active || !data) return;
+      offlineGeoJsonRef.current = data;
+      const map = mapRef.current;
+      if (map && offlineFallbackActiveRef.current) {
+        const src = map.getSource(OFFLINE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+        if (src) {
+          src.setData(data as unknown as GeoJSON.FeatureCollection);
+        }
+        // Refresh HTML landmark labels once loaded
+        for (const m of offlineLabelMarkersRef.current) m.remove();
+        offlineLabelMarkersRef.current = extractQatarLandmarks(data).map((lm) =>
+          new maplibregl.Marker({
+            element: buildLandmarkLabelElement(lm.name),
+            anchor: 'center',
+          })
+            .setLngLat([lm.lng, lm.lat])
+            .addTo(map)
+        );
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const clearOfflineLabels = () => {
+    for (const m of offlineLabelMarkersRef.current) {
+      m.remove();
+    }
+    offlineLabelMarkersRef.current = [];
+  };
+
+  const mountOfflineLabels = (map: maplibregl.Map, data: OfflineGeoJsonCollection | null) => {
+    clearOfflineLabels();
+    offlineLabelMarkersRef.current = extractQatarLandmarks(data).map((lm) =>
+      new maplibregl.Marker({
+        element: buildLandmarkLabelElement(lm.name),
+        anchor: 'center',
+      })
+        .setLngLat([lm.lng, lm.lat])
+        .addTo(map)
+    );
+  };
+
+  const activateOfflineQatar = (map: maplibregl.Map) => {
+    if (offlineFallbackActiveRef.current && styleLoadedRef.current) return;
+    offlineFallbackActiveRef.current = true;
+    setUsingOfflineBase(true);
+    setOnlineStyleReady(false);
+    styleLoadedRef.current = false;
+    const cached = offlineGeoJsonRef.current;
+    map.setStyle(
+      buildOfflineQatarStyle(
+        visualRef.current.routeHex,
+        mapDimRef.current === '3d',
+        cached ?? EMPTY_GEOJSON
+      )
+    );
+    if (!cached) {
+      void loadQatarOfflineGeoJson().then((data) => {
+        if (!data || !mapRef.current) return;
+        offlineGeoJsonRef.current = data;
+        if (offlineFallbackActiveRef.current) {
+          const src = mapRef.current.getSource(OFFLINE_SOURCE_ID) as
+            | maplibregl.GeoJSONSource
+            | undefined;
+          if (src) {
+            src.setData(data as unknown as GeoJSON.FeatureCollection);
+          }
+          mountOfflineLabels(mapRef.current, data);
+        }
+      });
+    }
+  };
+
   // Switch between online style and bundled offline Qatar 3D style automatically on connectivity loss
   useEffect(() => {
-    const switchToOfflineQatar = () => {
+    const handleOffline = () => {
       const map = mapRef.current;
       if (!map || offlineFallbackActiveRef.current) return;
-      offlineFallbackActiveRef.current = true;
-      setUsingOfflineBase(true);
-      styleLoadedRef.current = false;
-      map.setStyle(
-        buildOfflineQatarStyle(visualRef.current.routeHex, mapDimRef.current === '3d')
-      );
+      activateOfflineQatar(map);
     };
 
     const handleOnline = () => {
       const map = mapRef.current;
       if (!map || !offlineFallbackActiveRef.current) return;
-      offlineFallbackActiveRef.current = false;
-      setUsingOfflineBase(false);
-      styleLoadedRef.current = false;
-      map.setStyle(
-        mapStyleRef.current === 'satellite' ? SATELLITE_HYBRID_STYLE : OPENFREEMAP_DAY_STYLE
-      );
+      // Probe actual map server reachability before tearing down the working offline map
+      void canReachOnlineMap().then((reachable) => {
+        if (!reachable || !mapRef.current || !offlineFallbackActiveRef.current) return;
+        offlineFallbackActiveRef.current = false;
+        setUsingOfflineBase(false);
+        clearOfflineLabels();
+        styleLoadedRef.current = false;
+        mapRef.current.setStyle(
+          mapStyleRef.current === 'satellite' ? SATELLITE_HYBRID_STYLE : OPENFREEMAP_DAY_STYLE
+        );
+      });
     };
 
-    window.addEventListener('offline', switchToOfflineQatar);
+    window.addEventListener('offline', handleOffline);
     window.addEventListener('online', handleOnline);
     return () => {
-      window.removeEventListener('offline', switchToOfflineQatar);
+      window.removeEventListener('offline', handleOffline);
       window.removeEventListener('online', handleOnline);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Initialize MapLibre GL 3D map once inside the circular glass dome
@@ -753,7 +870,11 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
     try {
       const is3d = mapDimRef.current === '3d';
       const initialStyle: string | StyleSpecification = startOffline
-        ? buildOfflineQatarStyle(visualRef.current.routeHex, is3d)
+        ? buildOfflineQatarStyle(
+            visualRef.current.routeHex,
+            is3d,
+            offlineGeoJsonRef.current ?? EMPTY_GEOJSON
+          )
         : mapStyleRef.current === 'satellite'
         ? SATELLITE_HYBRID_STYLE
         : OPENFREEMAP_DAY_STYLE;
@@ -799,10 +920,21 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
     map.on('style.load', () => {
       styleLoadedRef.current = true;
       if (!offlineFallbackActiveRef.current && mapStyleRef.current === 'day') {
+        clearOfflineLabels();
         tintDayCockpitStyle(map);
         apply3DBuildingsLayer(map, mapDimRef.current === '3d', visualRef.current.routeHex);
+        setOnlineStyleReady(true);
       } else if (offlineFallbackActiveRef.current) {
+        setOnlineStyleReady(false);
+        const src = map.getSource(OFFLINE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+        if (src && offlineGeoJsonRef.current) {
+          src.setData(offlineGeoJsonRef.current as unknown as GeoJSON.FeatureCollection);
+        }
         apply3DBuildingsLayer(map, mapDimRef.current === '3d', visualRef.current.routeHex);
+        mountOfflineLabels(map, offlineGeoJsonRef.current);
+      } else {
+        clearOfflineLabels();
+        setOnlineStyleReady(true);
       }
       syncRouteLayers(
         map,
@@ -813,23 +945,17 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
       window.requestAnimationFrame(() => map.resize());
     });
 
-    // If online style doesn't respond within 4.5s (weak tunnel/no internet), swap to bundled Qatar 3D map
+    // If online style fails (e.g. Wi-Fi connected with NO internet), swap immediately to offline Qatar 3D
     const offlineGuard = window.setTimeout(() => {
       if (!styleLoadedRef.current && !offlineFallbackActiveRef.current && mapRef.current) {
-        offlineFallbackActiveRef.current = true;
-        setUsingOfflineBase(true);
-        try {
-          map.setStyle(
-            buildOfflineQatarStyle(visualRef.current.routeHex, mapDimRef.current === '3d')
-          );
-        } catch {
-          // Safe fallback
-        }
+        activateOfflineQatar(mapRef.current);
       }
-    }, 4500);
+    }, 2600);
 
     map.on('error', () => {
-      // Ignore tile hiccups while driving offline
+      if (!styleLoadedRef.current && !offlineFallbackActiveRef.current && mapRef.current) {
+        activateOfflineQatar(mapRef.current);
+      }
     });
 
     mapRef.current = map;
@@ -849,6 +975,7 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
       window.clearTimeout(settleTimer);
       ro.disconnect();
       styleLoadedRef.current = false;
+      clearOfflineLabels();
       carMarker.remove();
       destMarkerRef.current?.remove();
       destMarkerRef.current = null;
@@ -869,19 +996,39 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
     }
   }, [domePage]);
 
-  // Switch between Dark 3D Vector (or bundled offline Qatar 3D) and Esri Satellite Hybrid
+  // Switch between Bright 3D Vector (or bundled offline Qatar 3D) and Esri Satellite Hybrid
   const prevStyleRef = useRef(mapStyle);
   useEffect(() => {
     const map = mapRef.current;
     if (!map || prevStyleRef.current === mapStyle) return;
     prevStyleRef.current = mapStyle;
     styleLoadedRef.current = false;
+    setOnlineStyleReady(false);
     if (mapStyle === 'day' && offlineFallbackActiveRef.current) {
-      map.setStyle(buildOfflineQatarStyle(visualRef.current.routeHex, mapDimRef.current === '3d'));
+      map.setStyle(
+        buildOfflineQatarStyle(
+          visualRef.current.routeHex,
+          mapDimRef.current === '3d',
+          offlineGeoJsonRef.current ?? EMPTY_GEOJSON
+        )
+      );
+      return;
+    }
+    if (mapStyle === 'satellite' && (offlineFallbackActiveRef.current || (typeof navigator !== 'undefined' && navigator.onLine === false))) {
+      offlineFallbackActiveRef.current = true;
+      setUsingOfflineBase(true);
+      map.setStyle(
+        buildOfflineQatarStyle(
+          visualRef.current.routeHex,
+          mapDimRef.current === '3d',
+          offlineGeoJsonRef.current ?? EMPTY_GEOJSON
+        )
+      );
       return;
     }
     offlineFallbackActiveRef.current = false;
     setUsingOfflineBase(false);
+    clearOfflineLabels();
     map.setStyle(
       mapStyle === 'satellite' ? SATELLITE_HYBRID_STYLE : OPENFREEMAP_DAY_STYLE
     );
@@ -1006,6 +1153,8 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
     const clearRoute = () => {
       routeCoordsRef.current = null;
       routeBoundsRef.current = null;
+      setOfflineRouteCoords(null);
+      setOfflineDestCoords(null);
       destMarkerRef.current?.remove();
       destMarkerRef.current = null;
       if (styleLoadedRef.current) {
@@ -1041,6 +1190,7 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
 
         if (!real || real.latLngPoints.length < 2) {
           if (typeof destLatProp === 'number' && typeof destLngProp === 'number') {
+            setOfflineDestCoords([destLngProp, destLatProp]);
             destMarkerRef.current = new maplibregl.Marker({
               element: buildDestElement(visualRef.current.routeHex, visualRef.current.glowHex),
               anchor: 'bottom',
@@ -1057,6 +1207,8 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
           lat,
         ]);
         routeCoordsRef.current = lngLatCoords;
+        setOfflineRouteCoords(lngLatCoords);
+        setOfflineDestCoords([real.destLng, real.destLat]);
 
         if (styleLoadedRef.current) {
           syncRouteLayers(
@@ -1101,6 +1253,7 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
   }, [isNavigating, destLabel, destQuery, destLatProp, destLngProp, qOriginLat, qOriginLng]);
 
   const handleRecenter = () => {
+    setOfflineRecenterSignal((n) => n + 1);
     const map = mapRef.current;
     if (!map) return;
     followPausedRef.current = false;
@@ -1179,39 +1332,46 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
             boxShadow: `0 0 0 2px ${rimColor}cc, 0 0 14px ${rimColor}55, inset 0 0 14px rgba(15,23,42,0.16)`,
           }}
         >
-          {/* Live 3D Navigation Map (kept mounted for instant switching) */}
+          {/* Live 3D Navigation Map (guaranteed Qatar 3D Canvas offline + MapLibre GL online) */}
           <div
             className={`absolute inset-0 transition-opacity duration-200 ${
               domePage === 'speed' && embedded ? 'opacity-0 pointer-events-none' : 'opacity-100'
             }`}
           >
-            {webglError ? (
-              <div className="w-full h-full flex flex-col items-center justify-center gap-2 px-6 text-center bg-[#eef2f6]">
-                <Compass className="w-8 h-8 text-[#0284c7]" />
-                <div className="text-[12px] font-medium text-slate-900">
-                  3D Map unavailable
-                </div>
-                <div className="text-[10px] text-slate-600">
-                  Open Magic Earth or OsmAnd for offline turn-by-turn navigation
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onLaunchExternalNav('magic-earth')}
-                  className="mt-1 px-3 py-1.5 rounded-full bg-[#16a34a] text-white text-[11px] font-semibold cursor-pointer"
-                >
-                  Open Magic Earth
-                </button>
+            {/* Guaranteed zero-network, zero-worker Qatar 3D map canvas: shown offline,
+                while online tiles load, or if WebGL fails — NEVER a blank white screen! */}
+            {(usingOfflineBase || webglError || !onlineStyleReady) && (
+              <div className="absolute inset-0 z-[10] bg-[#e6edf4]">
+                <OfflineQatarCanvas
+                  centerLat={originLat}
+                  centerLng={originLng}
+                  headingDeg={carHeading}
+                  is3d={mapDimension === '3d'}
+                  isFreeDriving={isFreeDriving || navStarted}
+                  accentHex={visual.routeHex}
+                  routeCoords={offlineRouteCoords}
+                  destCoords={offlineDestCoords}
+                  recenterSignal={offlineRecenterSignal}
+                  reducedFx={ts7Optimized}
+                />
               </div>
-            ) : (
+            )}
+
+            {/* Online MapLibre GL 3D vector / Satellite map (crossfades cleanly on top when online tiles load) */}
+            {!webglError && (
               <div
                 ref={mapHostRef}
-                className="relative w-full h-full z-0 bg-[#f4f6f9]"
+                className={`relative w-full h-full z-0 bg-[#e6edf4] transition-opacity duration-300 ${
+                  !usingOfflineBase && onlineStyleReady
+                    ? 'opacity-100'
+                    : 'opacity-0 pointer-events-none'
+                }`}
                 aria-label={`Interactive ${mapDimension.toUpperCase()} ${mapStyle} navigation map`}
               />
             )}
 
-            {/* Subtle morning sky horizon mist near top of dome in 3D mode */}
-            {mapDimension === '3d' && !webglError && mapStyle === 'day' && (
+            {/* Subtle morning sky horizon mist near top of online 3D dome */}
+            {mapDimension === '3d' && !webglError && !usingOfflineBase && onlineStyleReady && mapStyle === 'day' && (
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-x-0 top-0 h-[28%] z-[420]"

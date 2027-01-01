@@ -254,9 +254,81 @@ interface CachedRouteGeometry {
 const sessionRouteCache = new Map<string, CachedRouteGeometry>();
 
 /**
+ * Computes great-circle distance in km between two coordinates.
+ */
+function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+const OFFLINE_QATAR_COORDS: Array<{ keywords: string[]; lat: number; lng: number; label: string }> = [
+  { keywords: ['west bay', 'diplomatic'], lat: 25.3208, lng: 51.5295, label: 'West Bay' },
+  { keywords: ['corniche'], lat: 25.3036, lng: 51.5332, label: 'Doha Corniche' },
+  { keywords: ['pearl'], lat: 25.3688, lng: 51.5515, label: 'The Pearl-Qatar' },
+  { keywords: ['lusail', 'marina'], lat: 25.3982, lng: 51.521, label: 'Lusail Marina' },
+  { keywords: ['souq', 'waqif'], lat: 25.2877, lng: 51.5332, label: 'Souq Waqif' },
+  { keywords: ['katara'], lat: 25.36, lng: 51.5263, label: 'Katara' },
+  { keywords: ['hamad', 'airport', 'hia'], lat: 25.2609, lng: 51.6138, label: 'Hamad Airport' },
+  { keywords: ['mall of qatar', 'moq'], lat: 25.3264, lng: 51.3489, label: 'Mall of Qatar' },
+  { keywords: ['wakrah', 'wakra'], lat: 25.1715, lng: 51.5994, label: 'Al Wakrah' },
+  { keywords: ['khor'], lat: 25.6804, lng: 51.4969, label: 'Al Khor' },
+];
+
+export function matchOfflineQatarPlace(
+  query: string
+): { lat: number; lng: number; label: string } | null {
+  const q = query.trim().toLowerCase();
+  if (!q) return null;
+  for (const item of OFFLINE_QATAR_COORDS) {
+    if (item.keywords.some((k) => q.includes(k))) {
+      return { lat: item.lat, lng: item.lng, label: item.label };
+    }
+  }
+  return null;
+}
+
+function buildOfflineFallbackGeometry(
+  startLat: number,
+  startLng: number,
+  destLat: number,
+  destLng: number
+): CachedRouteGeometry {
+  const straightKm = haversineKm(startLat, startLng, destLat, destLng);
+  // Apply mild road-factor multiplier so distance & ETA feel realistic in Doha
+  const roadKm = Number(Math.max(0.4, straightKm * 1.24).toFixed(1));
+  const etaMin = Math.max(2, Math.round((roadKm / 46) * 60));
+
+  // Build a smooth multi-point path (slightly curved rather than harsh zig-zag)
+  const pts: Array<[number, number]> = [];
+  const steps = 12;
+  const dLat = destLat - startLat;
+  const dLng = destLng - startLng;
+  const bend = 0.08;
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const arch = Math.sin(t * Math.PI) * bend;
+    pts.push([startLat + dLat * t - dLng * arch * 0.45, startLng + dLng * t + dLat * arch * 0.45]);
+  }
+  return {
+    destLat,
+    destLng,
+    distanceKm: roadKm,
+    etaMin,
+    latLngPoints: pts,
+  };
+}
+
+/**
  * Fetches a real road-following driving path and real-world destination coordinates
  * using OpenStreetMap Nominatim (if coords aren't known) + OSRM public routing.
- * Free, open-source, zero API key required. Returns null cleanly when offline or blocked.
+ * Free, open-source, zero API key required. Falls back cleanly to offline Qatar
+ * landmark/direct routing when internet is unavailable.
  */
 export async function fetchRealDrivingGeometry(
   startLat: number,
@@ -264,36 +336,54 @@ export async function fetchRealDrivingGeometry(
   route: ActiveRoute,
   signal?: AbortSignal
 ): Promise<CachedRouteGeometry | null> {
+  const offlineMatch =
+    typeof route.destLat !== 'number' || typeof route.destLng !== 'number'
+      ? matchOfflineQatarPlace(route.query || route.label)
+      : null;
+
+  let resolvedDestLat = route.destLat ?? offlineMatch?.lat;
+  let resolvedDestLng = route.destLng ?? offlineMatch?.lng;
+
   const destId =
-    typeof route.destLat === 'number' && typeof route.destLng === 'number'
-      ? `${route.destLat.toFixed(4)},${route.destLng.toFixed(4)}`
+    typeof resolvedDestLat === 'number' && typeof resolvedDestLng === 'number'
+      ? `${resolvedDestLat.toFixed(4)},${resolvedDestLng.toFixed(4)}`
       : (route.query || route.label).trim().toLowerCase();
   const cacheKey = `${startLat.toFixed(3)},${startLng.toFixed(3)}->${destId}`;
   const cached = sessionRouteCache.get(cacheKey);
   if (cached) return cached;
 
-  try {
-    let destLat = route.destLat;
-    let destLng = route.destLng;
+  const tryOfflineFallback = () => {
+    if (typeof resolvedDestLat === 'number' && typeof resolvedDestLng === 'number') {
+      return buildOfflineFallbackGeometry(startLat, startLng, resolvedDestLat, resolvedDestLng);
+    }
+    return null;
+  };
 
-    if (typeof destLat !== 'number' || typeof destLng !== 'number') {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return tryOfflineFallback();
+  }
+
+  try {
+    if (typeof resolvedDestLat !== 'number' || typeof resolvedDestLng !== 'number') {
       const geoRes = await fetch(
         `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
           route.query || route.label
         )}`,
         { signal }
       );
-      if (!geoRes.ok) return null;
+      if (!geoRes.ok) return tryOfflineFallback();
       const geoData = (await geoRes.json()) as Array<{ lat?: string; lon?: string }>;
-      if (!geoData?.[0]?.lat || !geoData?.[0]?.lon) return null;
-      destLat = parseFloat(geoData[0].lat);
-      destLng = parseFloat(geoData[0].lon);
-      if (!Number.isFinite(destLat) || !Number.isFinite(destLng)) return null;
+      if (!geoData?.[0]?.lat || !geoData?.[0]?.lon) return tryOfflineFallback();
+      resolvedDestLat = parseFloat(geoData[0].lat);
+      resolvedDestLng = parseFloat(geoData[0].lon);
+      if (!Number.isFinite(resolvedDestLat) || !Number.isFinite(resolvedDestLng)) {
+        return tryOfflineFallback();
+      }
     }
 
-    const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${startLng},${startLat};${destLng},${destLat}?overview=full&geometries=geojson`;
+    const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${startLng},${startLat};${resolvedDestLng},${resolvedDestLat}?overview=full&geometries=geojson`;
     const osrmRes = await fetch(osrmUrl, { signal });
-    if (!osrmRes.ok) return null;
+    if (!osrmRes.ok) return tryOfflineFallback();
     const osrmData = (await osrmRes.json()) as {
       routes?: Array<{
         distance?: number;
@@ -303,11 +393,11 @@ export async function fetchRealDrivingGeometry(
     };
     const first = osrmData?.routes?.[0];
     const coords = first?.geometry?.coordinates;
-    if (!coords || coords.length < 2) return null;
+    if (!coords || coords.length < 2) return tryOfflineFallback();
 
     const result: CachedRouteGeometry = {
-      destLat,
-      destLng,
+      destLat: resolvedDestLat,
+      destLng: resolvedDestLng,
       distanceKm: Number(((first.distance ?? route.distanceKm * 1000) / 1000).toFixed(1)),
       etaMin: Math.max(1, Math.round((first.duration ?? route.etaMin * 60) / 60)),
       latLngPoints: coords.map(([lng, lat]) => [lat, lng]),
@@ -319,6 +409,6 @@ export async function fetchRealDrivingGeometry(
     sessionRouteCache.set(cacheKey, result);
     return result;
   } catch {
-    return null;
+    return tryOfflineFallback();
   }
 }

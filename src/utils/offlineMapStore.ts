@@ -311,3 +311,175 @@ export function formatPackSize(bytes: number): string {
   if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${bytes} B`;
 }
+
+export interface OfflineGeoJsonFeature {
+  type: 'Feature';
+  properties?: {
+    k?: string;
+    c?: number;
+    h?: number;
+    n?: string;
+    [key: string]: unknown;
+  };
+  geometry: {
+    type: 'Point' | 'LineString' | 'Polygon' | 'MultiLineString' | 'MultiPolygon';
+    coordinates: unknown;
+  };
+}
+
+export interface OfflineGeoJsonCollection {
+  type: 'FeatureCollection';
+  features: OfflineGeoJsonFeature[];
+}
+
+export interface OfflineLandmark {
+  name: string;
+  lat: number;
+  lng: number;
+}
+
+export const EMPTY_GEOJSON: OfflineGeoJsonCollection = {
+  type: 'FeatureCollection',
+  features: [],
+};
+
+// Built-in fallback landmarks so offline search & labels work even before JSON finishes parsing
+export const DEFAULT_QATAR_LANDMARKS: OfflineLandmark[] = [
+  { name: 'West Bay', lat: 25.3208, lng: 51.5295 },
+  { name: 'Doha Corniche', lat: 25.3036, lng: 51.5332 },
+  { name: 'The Pearl-Qatar', lat: 25.3688, lng: 51.5515 },
+  { name: 'Lusail Marina', lat: 25.3982, lng: 51.521 },
+  { name: 'Souq Waqif', lat: 25.2877, lng: 51.5332 },
+  { name: 'Katara', lat: 25.36, lng: 51.5263 },
+  { name: 'Hamad Airport', lat: 25.2609, lng: 51.6138 },
+  { name: 'Mall of Qatar', lat: 25.3264, lng: 51.3489 },
+  { name: 'Al Wakrah', lat: 25.1715, lng: 51.5994 },
+  { name: 'Al Khor', lat: 25.6804, lng: 51.4969 },
+];
+
+let cachedQatarGeoJson: OfflineGeoJsonCollection | null = null;
+let qatarLoadPromise: Promise<OfflineGeoJsonCollection | null> | null = null;
+
+function isValidFeatureCollection(data: unknown): data is OfflineGeoJsonCollection {
+  if (!data || typeof data !== 'object') return false;
+  const candidate = data as { type?: unknown; features?: unknown };
+  return (
+    candidate.type === 'FeatureCollection' &&
+    Array.isArray(candidate.features) &&
+    candidate.features.length > 0
+  );
+}
+
+/**
+ * Loads the bundled Qatar 3D GeoJSON on the main thread so MapLibre NEVER has
+ * to fetch a relative URL from inside a blob-URL WebWorker (which silently fails
+ * on Android WebView and leaves a blank white dome when offline).
+ */
+export async function loadQatarOfflineGeoJson(): Promise<OfflineGeoJsonCollection | null> {
+  if (cachedQatarGeoJson) return cachedQatarGeoJson;
+  if (qatarLoadPromise) return qatarLoadPromise;
+
+  qatarLoadPromise = (async () => {
+    const absUrl =
+      typeof window !== 'undefined'
+        ? new URL('./offline-maps/qatar-3d.json', window.location.href).toString()
+        : '/offline-maps/qatar-3d.json';
+    const candidates = Array.from(
+      new Set([absUrl, './offline-maps/qatar-3d.json', '/offline-maps/qatar-3d.json'])
+    );
+
+    // 1. Try CacheStorage first (instant offline hit from Service Worker pre-cache)
+    if (typeof window !== 'undefined' && 'caches' in window) {
+      try {
+        const mapCache = await window.caches.open(OFFLINE_TILE_CACHE);
+        for (const url of candidates) {
+          const hit = await mapCache.match(url);
+          if (hit) {
+            const parsed = await hit.json();
+            if (isValidFeatureCollection(parsed)) {
+              cachedQatarGeoJson = parsed;
+              return parsed;
+            }
+          }
+        }
+        const anyHit = await window.caches.match(absUrl);
+        if (anyHit) {
+          const parsed = await anyHit.json();
+          if (isValidFeatureCollection(parsed)) {
+            cachedQatarGeoJson = parsed;
+            return parsed;
+          }
+        }
+      } catch {
+        // Continue to direct asset fetch
+      }
+    }
+
+    // 2. Main-thread fetch directly from bundled APK assets / web server
+    for (const url of candidates) {
+      try {
+        const res = await fetch(url, { cache: 'force-cache' });
+        if (!res.ok) continue;
+        const parsed = await res.json();
+        if (isValidFeatureCollection(parsed)) {
+          cachedQatarGeoJson = parsed;
+          return parsed;
+        }
+      } catch {
+        // Try next candidate path
+      }
+    }
+
+    return null;
+  })().finally(() => {
+    if (!cachedQatarGeoJson) {
+      qatarLoadPromise = null;
+    }
+  });
+
+  return qatarLoadPromise;
+}
+
+export function extractQatarLandmarks(
+  geoJson: OfflineGeoJsonCollection | null
+): OfflineLandmark[] {
+  if (!geoJson) return DEFAULT_QATAR_LANDMARKS;
+  const out: OfflineLandmark[] = [];
+  for (const f of geoJson.features) {
+    if (f.properties?.k === 'p' && f.geometry.type === 'Point' && typeof f.properties.n === 'string') {
+      const coords = f.geometry.coordinates;
+      if (
+        Array.isArray(coords) &&
+        coords.length >= 2 &&
+        typeof coords[0] === 'number' &&
+        typeof coords[1] === 'number'
+      ) {
+        out.push({ name: f.properties.n, lng: coords[0], lat: coords[1] });
+      }
+    }
+  }
+  return out.length > 0 ? out : DEFAULT_QATAR_LANDMARKS;
+}
+
+/**
+ * Verifies actual internet reachability to the map server so head-unit Wi-Fi
+ * connections without internet data do not switch the globe to a blank online style.
+ */
+export async function canReachOnlineMap(timeoutMs = 2600): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch('https://tiles.openfreemap.org/styles/bright', {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
