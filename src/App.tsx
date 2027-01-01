@@ -41,9 +41,25 @@ import { AppsView } from './components/AppsView';
 import { IgnisBootScreen } from './components/IgnisBootScreen';
 import { AppsKidsWidget } from './components/AppsKidsWidget';
 import { FierySpeedometer } from './components/FierySpeedometer';
+import { FuelPriceModal } from './components/FuelPriceModal';
+import { ResetJourneyModal } from './components/ResetJourneyModal';
+import { MaintenanceView } from './components/MaintenanceView';
+import {
+  DriveHistoryEntry,
+  FuelSettings,
+  clearActiveDrive,
+  formatSplitTimer,
+  loadActiveDrive,
+  loadDriveHistory,
+  loadFuelSettings,
+  saveActiveDrive,
+  saveDriveHistory,
+  saveFuelSettings,
+} from './utils/fuelStore';
 import {
   ConnectivityStatus,
   estimateFuelRateLph,
+  launchOfflineNavApp,
   openBluetoothScreen,
   openWifiScreen,
   readConnectivityStatus,
@@ -127,16 +143,25 @@ export default function App() {
   const [outsideTempC, setOutsideTempC] = useState<number | null>(null);
   const [carFuelRateLph, setCarFuelRateLph] = useState<number | null>(null);
   const [carSpeedKmh, setCarSpeedKmh] = useState<number | null>(null);
+  const [driveSec, setDriveSec] = useState<number>(0);
+  const [stopSec, setStopSec] = useState<number>(0);
   const [fuelUsedL, setFuelUsedL] = useState<number>(0);
+  const [fuelSettings, setFuelSettings] = useState<FuelSettings>(loadFuelSettings);
+  const [driveHistory, setDriveHistory] = useState<DriveHistoryEntry[]>(loadDriveHistory);
+  const [fuelPriceModalOpen, setFuelPriceModalOpen] = useState(false);
+  const [resetModalOpen, setResetModalOpen] = useState(false);
   const [speedometerOpen, setSpeedometerOpen] = useState(false);
   const [connectivity, setConnectivity] = useState<ConnectivityStatus>(() =>
     readConnectivityStatus()
   );
-  const [tripResetKey, setTripResetKey] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
   const [carImageFailed, setCarImageFailed] = useState(false);
   const [updateState, setUpdateState] = useState<UpdateState>(createInitialUpdateState);
   const [updatePanelOpen, setUpdatePanelOpen] = useState(false);
+  const fuelLongPressRef = useRef<number | null>(null);
+  const fuelLongPressTriggeredRef = useRef(false);
+  const driveLongPressRef = useRef<number | null>(null);
+  const driveLongPressTriggeredRef = useRef(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -228,26 +253,100 @@ export default function App() {
     };
   }, []);
 
-  // Live petrol consumption integrator for the current drive (prefers car fuel PID, otherwise Camry 2.5L estimate)
+  // Archive previous unsaved drive snapshot on app launch if car was turned off after >= 15s
+  useEffect(() => {
+    const prev = loadActiveDrive();
+    if (prev && prev.driveSec + prev.stopSec >= 15) {
+      const settings = loadFuelSettings();
+      const entry: DriveHistoryEntry = {
+        id: `drv-${prev.savedAt}`,
+        startedAt: prev.startedAt,
+        endedAt: prev.savedAt,
+        driveSec: prev.driveSec,
+        stopSec: prev.stopSec,
+        litersUsed: prev.litersUsed,
+        cost: prev.litersUsed * settings.pricePerLiter,
+        currency: settings.currency,
+        pricePerLiter: settings.pricePerLiter,
+        driveMode: 'NORMAL',
+      };
+      setDriveHistory((list) => {
+        const next = [entry, ...list.filter((e) => e.id !== entry.id)];
+        saveDriveHistory(next);
+        return next;
+      });
+      clearActiveDrive();
+    }
+  }, []);
+
+  // Persist fuel price & currency whenever updated
+  useEffect(() => {
+    saveFuelSettings(fuelSettings);
+  }, [fuelSettings]);
+
+  // Live split Drive/Stop timer + petrol consumption integrator (prefers car fuel PID, otherwise Camry 2.5L estimate)
   const liveSpeedKmh = carSpeedKmh !== null ? carSpeedKmh : gps.speedKmh;
+  const isMoving = liveSpeedKmh >= 2;
   const liveSpeedRef = useRef(liveSpeedKmh);
   const carFuelRateRef = useRef(carFuelRateLph);
   const driveModeRef = useRef(driveMode);
+  const driveSecRef = useRef(driveSec);
+  const stopSecRef = useRef(stopSec);
+  const fuelUsedRef = useRef(fuelUsedL);
   liveSpeedRef.current = liveSpeedKmh;
   carFuelRateRef.current = carFuelRateLph;
   driveModeRef.current = driveMode;
+  driveSecRef.current = driveSec;
+  stopSecRef.current = stopSec;
+  fuelUsedRef.current = fuelUsedL;
 
   useEffect(() => {
+    let tick = 0;
     const id = window.setInterval(() => {
+      tick += 1;
+      const moving = liveSpeedRef.current >= 2;
+      if (moving) {
+        driveSecRef.current += 1;
+        setDriveSec(driveSecRef.current);
+      } else {
+        stopSecRef.current += 1;
+        setStopSec(stopSecRef.current);
+      }
       const rateLph =
         carFuelRateRef.current !== null
           ? carFuelRateRef.current
           : estimateFuelRateLph(liveSpeedRef.current, driveModeRef.current);
       if (rateLph > 0) {
-        setFuelUsedL((prev) => prev + rateLph / 3600);
+        fuelUsedRef.current += rateLph / 3600;
+        setFuelUsedL(fuelUsedRef.current);
+      }
+      if (tick % 10 === 0) {
+        saveActiveDrive({
+          startedAt: sessionStartRef.current,
+          driveSec: driveSecRef.current,
+          stopSec: stopSecRef.current,
+          litersUsed: fuelUsedRef.current,
+          savedAt: Date.now(),
+        });
       }
     }, 1000);
-    return () => window.clearInterval(id);
+    const persistSnapshot = () => {
+      saveActiveDrive({
+        startedAt: sessionStartRef.current,
+        driveSec: driveSecRef.current,
+        stopSec: stopSecRef.current,
+        litersUsed: fuelUsedRef.current,
+        savedAt: Date.now(),
+      });
+    };
+    window.addEventListener('pagehide', persistSnapshot);
+    window.addEventListener('beforeunload', persistSnapshot);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('pagehide', persistSnapshot);
+      window.removeEventListener('beforeunload', persistSnapshot);
+      persistSnapshot();
+    };
   }, []);
 
   // Automatic zero-click GitHub release & version updater
@@ -662,10 +761,23 @@ export default function App() {
       return;
     }
 
+    if (target === 'magic-earth') {
+      const mode = launchOfflineNavApp('magic-earth', gps.lat, gps.lng, dest);
+      showToast(
+        mode === 'native'
+          ? 'Opening Magic Earth offline navigation'
+          : 'Opening offline maps intent'
+      );
+      return;
+    }
+
     if (target === 'osmand') {
-      const url = `geo:${gps.lat},${gps.lng}${dest ? `?q=${encoded}` : ''}`;
-      window.location.href = url;
-      showToast('Opening OsmAnd / device maps');
+      const mode = launchOfflineNavApp('osmand', gps.lat, gps.lng, dest);
+      showToast(
+        mode === 'native'
+          ? 'Opening OsmAnd offline navigation'
+          : 'Opening OsmAnd / device maps'
+      );
       return;
     }
 
@@ -714,16 +826,94 @@ export default function App() {
     month: 'long',
     year: 'numeric',
   });
-  const driveMinutes = Math.max(
-    0,
-    Math.floor((now.getTime() - sessionStartRef.current) / 60000) + tripResetKey * 0
-  );
+  const driveMinutes = Math.floor(driveSec / 60);
+  const fuelCost = fuelUsedL * fuelSettings.pricePerLiter;
 
-  const handleResetTripTimer = () => {
+  const handleSaveAndResetDrive = () => {
+    const totalSec = driveSec + stopSec;
+    if (totalSec >= 5 || fuelUsedL >= 0.01) {
+      const entry: DriveHistoryEntry = {
+        id: `drv-${Date.now()}`,
+        startedAt: sessionStartRef.current,
+        endedAt: Date.now(),
+        driveSec,
+        stopSec,
+        litersUsed: fuelUsedL,
+        cost: fuelUsedL * fuelSettings.pricePerLiter,
+        currency: fuelSettings.currency,
+        pricePerLiter: fuelSettings.pricePerLiter,
+        driveMode,
+      };
+      setDriveHistory((list) => {
+        const next = [entry, ...list];
+        saveDriveHistory(next);
+        return next;
+      });
+      showToast('Drive saved to Maintenance history');
+    } else {
+      showToast('Drive & petrol counters reset');
+    }
     sessionStartRef.current = Date.now();
+    driveSecRef.current = 0;
+    stopSecRef.current = 0;
+    fuelUsedRef.current = 0;
+    setDriveSec(0);
+    setStopSec(0);
     setFuelUsedL(0);
-    setTripResetKey((k) => k + 1);
-    showToast('Drive time & petrol counter reset');
+    clearActiveDrive();
+  };
+
+  const handleResetJourneyOnly = () => {
+    sessionStartRef.current = Date.now();
+    driveSecRef.current = 0;
+    stopSecRef.current = 0;
+    fuelUsedRef.current = 0;
+    setDriveSec(0);
+    setStopSec(0);
+    setFuelUsedL(0);
+    clearActiveDrive();
+    showToast('Journey reset to zero');
+  };
+
+  const handleDeleteHistoryEntry = (id: string) => {
+    setDriveHistory((prev) => {
+      const next = prev.filter((e) => e.id !== id);
+      saveDriveHistory(next);
+      return next;
+    });
+    showToast('Drive entry deleted');
+  };
+
+  const cancelFuelLongPress = () => {
+    if (fuelLongPressRef.current !== null) {
+      window.clearTimeout(fuelLongPressRef.current);
+      fuelLongPressRef.current = null;
+    }
+  };
+
+  const startFuelLongPress = () => {
+    fuelLongPressTriggeredRef.current = false;
+    cancelFuelLongPress();
+    fuelLongPressRef.current = window.setTimeout(() => {
+      fuelLongPressTriggeredRef.current = true;
+      setFuelPriceModalOpen(true);
+    }, 520);
+  };
+
+  const cancelDriveLongPress = () => {
+    if (driveLongPressRef.current !== null) {
+      window.clearTimeout(driveLongPressRef.current);
+      driveLongPressRef.current = null;
+    }
+  };
+
+  const startDriveLongPress = () => {
+    driveLongPressTriggeredRef.current = false;
+    cancelDriveLongPress();
+    driveLongPressRef.current = window.setTimeout(() => {
+      driveLongPressTriggeredRef.current = true;
+      setResetModalOpen(true);
+    }, 520);
   };
 
   const handleOpenWifi = () => {
@@ -778,18 +968,27 @@ export default function App() {
         }}
       />
 
-      {/* Seamless borderless left car menu rail */}
+      {/* Seamless floating icons — zero background strip */}
       <div
-        className={`flex-1 flex flex-col md:flex-row w-full h-full overflow-hidden ${
+        className={`relative flex-1 flex flex-col md:flex-row w-full h-full overflow-hidden ${
           bootBanner ? 'invisible pointer-events-none' : ''
         }`}
       >
+        {/* Full-bleed studio floor sheen behind both floating left icons and center stage (no vertical seam) */}
+        {activeTab === 'home' && (
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none hidden lg:block camry-floor-band absolute inset-x-0 bottom-0 h-[44%] z-0 transition-opacity duration-500 ${
+              carGlow ? 'opacity-100' : 'opacity-40'
+            }`}
+          />
+        )}
+
       <LeftMenuRail
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         onToggleGlow={() => setCarGlow((g) => !g)}
         onTriggerStartSequence={() => void triggerCarStartSequence()}
-        onOpenSpeedometer={() => setSpeedometerOpen(true)}
         onOpenWifi={handleOpenWifi}
         onOpenBluetooth={handleOpenBluetooth}
         wifiConnected={connectivity.wifiConnected}
@@ -798,18 +997,11 @@ export default function App() {
       />
 
       {/* Main cockpit area right of left rail */}
-      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden pb-[64px] md:pb-0">
+      <div className="relative z-10 flex-1 flex flex-col min-w-0 h-full overflow-hidden pb-[64px] md:pb-0">
         {/* Main viewport content */}
         <main className="relative flex-1 min-h-0 overflow-hidden">
           {activeTab === 'home' && (
             <div className="relative h-full w-full px-3 pt-4 pb-6 lg:pr-5 lg:pl-2 lg:py-4 flex flex-col lg:grid lg:grid-cols-12 gap-4 lg:gap-5 overflow-y-auto lg:overflow-hidden cockpit-scroll animate-cockpit-in">
-              {/* Soft studio floor sheen behind Camry matching reference photo */}
-              <div
-                aria-hidden="true"
-                className={`pointer-events-none hidden lg:block camry-floor-band absolute inset-x-0 bottom-0 h-[44%] transition-opacity duration-500 ${
-                  carGlow ? 'opacity-100' : 'opacity-40'
-                }`}
-              />
 
               {/* Browser autoplay gesture helper only shown if browser paused startup MP3 */}
               {autoplayBlocked && currentTrack && (
@@ -829,9 +1021,10 @@ export default function App() {
                 <div className="relative w-full flex items-center justify-center shrink-0 pt-1">
                   <button
                     type="button"
-                    onClick={cycleDriveMode}
-                    title="Cycle drive mode"
-                    className="hidden sm:inline-flex items-center gap-1.5 absolute left-2 top-2 px-2 py-1 rounded-full text-[11px] font-medium tracking-[0.14em] uppercase text-white/45 hover:text-white/85 transition-colors cursor-pointer"
+                    onClick={() => setSpeedometerOpen(true)}
+                    title="Open live fiery speedometer"
+                    aria-label="Open live fiery speedometer"
+                    className="hidden sm:inline-flex items-center gap-1.5 absolute left-2 top-2 px-2 py-1 rounded-full text-[11px] font-medium tracking-[0.14em] uppercase text-white/50 hover:text-[#ffb466] transition-colors cursor-pointer"
                   >
                     <Gauge className="w-3.5 h-3.5" />
                     <span>{driveMode}</span>
@@ -990,69 +1183,143 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* Bottom row: Drive Time | Petrol Used | Car Temp | Speed */}
-                <div className="w-full max-w-[700px] grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 shrink-0 pb-1">
+                {/* Bottom row: Split (Drive | Stop) | Split (Liters | Amount) | Outside Temp | Speed */}
+                <div className="w-full max-w-[740px] grid grid-cols-2 lg:grid-cols-12 gap-2 sm:gap-2.5 shrink-0 pb-1">
+                  {/* Split Cell 1: Drive Time | Stop Time — hold to reset journey */}
                   <button
                     type="button"
-                    onClick={handleResetTripTimer}
-                    title="Tap to reset drive time & petrol used"
-                    className="dash-stat-pill hover:bg-white/[0.07] active:scale-[0.98] rounded-[20px] sm:rounded-[22px] px-3 sm:px-3.5 py-2.5 sm:py-3 flex items-center gap-2.5 min-w-0 text-left transition-all cursor-pointer"
+                    onPointerDown={startDriveLongPress}
+                    onPointerUp={cancelDriveLongPress}
+                    onPointerLeave={cancelDriveLongPress}
+                    onPointerCancel={cancelDriveLongPress}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setResetModalOpen(true);
+                    }}
+                    onClick={() => {
+                      if (driveLongPressTriggeredRef.current) {
+                        driveLongPressTriggeredRef.current = false;
+                        return;
+                      }
+                      showToast('Hold to reset journey');
+                    }}
+                    title="Auto-switches between Drive & Stop · Hold to reset journey"
+                    className="col-span-2 lg:col-span-4 dash-stat-pill hover:bg-white/[0.07] active:scale-[0.98] rounded-[20px] sm:rounded-[22px] px-2.5 py-2.5 flex items-stretch min-w-0 text-left transition-all cursor-pointer select-none"
                   >
-                    <Clock className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-white/60 shrink-0" />
-                    <div className="min-w-0 w-full">
-                      <div className="font-display text-[14px] sm:text-[16px] font-medium text-[#f0f2f5] leading-tight tabular-nums whitespace-nowrap">
-                        {driveMinutes} min
+                    <div className="flex-1 min-w-0 flex items-center justify-center sm:justify-start gap-1.5 pr-2">
+                      <Clock
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isMoving ? 'text-[#7ec5e2]' : 'text-white/40'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <div
+                          className={`font-display text-[13px] sm:text-[14px] font-medium leading-tight tabular-nums whitespace-nowrap ${
+                            isMoving ? 'text-[#f0f2f5]' : 'text-white/60'
+                          }`}
+                        >
+                          {formatSplitTimer(driveSec)}
+                        </div>
+                        <div className="text-[9px] tracking-[0.04em] uppercase text-white/40 whitespace-nowrap mt-0.5">
+                          Drive Time
+                        </div>
                       </div>
-                      <div className="text-[9px] sm:text-[10px] tracking-[0.05em] uppercase text-white/40 whitespace-nowrap mt-0.5">
-                        Drive Time
+                    </div>
+
+                    <div className="w-px bg-white/[0.12] my-0.5 shrink-0" aria-hidden="true" />
+
+                    <div className="flex-1 min-w-0 flex items-center justify-center sm:justify-start gap-1.5 pl-2.5">
+                      <div className="min-w-0">
+                        <div
+                          className={`font-display text-[13px] sm:text-[14px] font-medium leading-tight tabular-nums whitespace-nowrap ${
+                            !isMoving ? 'text-[#ffbe76]' : 'text-white/60'
+                          }`}
+                        >
+                          {formatSplitTimer(stopSec)}
+                        </div>
+                        <div className="text-[9px] tracking-[0.04em] uppercase text-white/40 whitespace-nowrap mt-0.5">
+                          Stop Time
+                        </div>
                       </div>
                     </div>
                   </button>
 
+                  {/* Split Cell 2: Petrol Used (L) | Amount (Currency, default QAR) — hold to edit price */}
                   <button
                     type="button"
-                    onClick={handleResetTripTimer}
-                    title="Petrol consumed this drive · Tap to reset"
-                    className="dash-stat-pill hover:bg-white/[0.07] active:scale-[0.98] rounded-[20px] sm:rounded-[22px] px-3 sm:px-3.5 py-2.5 sm:py-3 flex items-center gap-2.5 min-w-0 text-left transition-all cursor-pointer"
+                    onPointerDown={startFuelLongPress}
+                    onPointerUp={cancelFuelLongPress}
+                    onPointerLeave={cancelFuelLongPress}
+                    onPointerCancel={cancelFuelLongPress}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setFuelPriceModalOpen(true);
+                    }}
+                    onClick={() => {
+                      if (fuelLongPressTriggeredRef.current) {
+                        fuelLongPressTriggeredRef.current = false;
+                        return;
+                      }
+                      showToast('Hold to change petrol price & currency');
+                    }}
+                    title="Hold to change price per liter & currency"
+                    className="col-span-2 lg:col-span-4 dash-stat-pill hover:bg-white/[0.07] active:scale-[0.98] rounded-[20px] sm:rounded-[22px] px-2.5 py-2.5 flex items-stretch min-w-0 text-left transition-all cursor-pointer select-none"
                   >
-                    <Fuel className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-[#ffad5e]/85 shrink-0" />
-                    <div className="min-w-0 w-full">
-                      <div className="font-display text-[14px] sm:text-[16px] font-medium text-[#f0f2f5] leading-tight tabular-nums whitespace-nowrap">
-                        {fuelUsedL.toFixed(2)} L
+                    <div className="flex-1 min-w-0 flex items-center justify-center sm:justify-start gap-1.5 pr-2">
+                      <Fuel className="w-3.5 h-3.5 text-[#ffad5e]/85 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-display text-[13px] sm:text-[14px] font-medium text-[#f0f2f5] leading-tight tabular-nums whitespace-nowrap">
+                          {fuelUsedL.toFixed(2)} L
+                        </div>
+                        <div className="text-[9px] tracking-[0.04em] uppercase text-white/40 whitespace-nowrap mt-0.5">
+                          Petrol Used
+                        </div>
                       </div>
-                      <div className="text-[9px] sm:text-[10px] tracking-[0.05em] uppercase text-white/40 whitespace-nowrap mt-0.5">
-                        Petrol Used
+                    </div>
+
+                    <div className="w-px bg-white/[0.12] my-0.5 shrink-0" aria-hidden="true" />
+
+                    <div className="flex-1 min-w-0 flex items-center justify-center sm:justify-start pl-2.5">
+                      <div className="min-w-0">
+                        <div className="font-display text-[13px] sm:text-[14px] font-medium text-[#ffbe76] leading-tight tabular-nums whitespace-nowrap">
+                          {fuelCost.toFixed(2)}
+                        </div>
+                        <div className="text-[9px] tracking-[0.04em] uppercase text-white/40 whitespace-nowrap mt-0.5">
+                          {fuelSettings.currency}
+                        </div>
                       </div>
                     </div>
                   </button>
 
+                  {/* Cell 3: Outside Temp */}
                   <div
                     title="Outside temperature detected by your Camry"
-                    className="dash-stat-pill rounded-[20px] sm:rounded-[22px] px-3 sm:px-3.5 py-2.5 sm:py-3 flex items-center gap-2.5 min-w-0 text-left"
+                    className="col-span-1 lg:col-span-2 dash-stat-pill rounded-[20px] sm:rounded-[22px] px-3 py-2.5 flex items-center gap-2 min-w-0 text-left"
                   >
-                    <Thermometer className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-white/60 shrink-0" />
+                    <Thermometer className="w-4 h-4 text-white/60 shrink-0" />
                     <div className="min-w-0 w-full">
-                      <div className="font-display text-[14px] sm:text-[16px] font-medium text-[#f0f2f5] leading-tight tabular-nums whitespace-nowrap">
+                      <div className="font-display text-[14px] font-medium text-[#f0f2f5] leading-tight tabular-nums whitespace-nowrap">
                         {outsideTempC !== null ? `${Math.round(outsideTempC)}°C` : '—'}
                       </div>
-                      <div className="text-[9px] sm:text-[10px] tracking-[0.05em] uppercase text-white/40 whitespace-nowrap mt-0.5">
+                      <div className="text-[9px] tracking-[0.04em] uppercase text-white/40 whitespace-nowrap mt-0.5 truncate">
                         Outside Temp
                       </div>
                     </div>
                   </div>
 
+                  {/* Cell 4: Speed */}
                   <button
                     type="button"
                     onClick={() => setSpeedometerOpen(true)}
                     title="Tap to open full-screen fiery speedometer"
-                    className="dash-stat-pill hover:bg-white/[0.07] active:scale-[0.98] rounded-[20px] sm:rounded-[22px] px-3 sm:px-3.5 py-2.5 sm:py-3 flex items-center gap-2.5 min-w-0 text-left transition-all cursor-pointer"
+                    className="col-span-1 lg:col-span-2 dash-stat-pill hover:bg-white/[0.07] active:scale-[0.98] rounded-[20px] sm:rounded-[22px] px-3 py-2.5 flex items-center gap-2 min-w-0 text-left transition-all cursor-pointer"
                   >
-                    <Gauge className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-[#7ec5e2] shrink-0" />
+                    <Gauge className="w-4 h-4 text-[#7ec5e2] shrink-0" />
                     <div className="min-w-0 w-full">
-                      <div className="font-display text-[14px] sm:text-[16px] font-medium text-[#f0f2f5] leading-tight tabular-nums whitespace-nowrap">
+                      <div className="font-display text-[14px] font-medium text-[#f0f2f5] leading-tight tabular-nums whitespace-nowrap">
                         {liveSpeedKmh > 0 ? Math.round(liveSpeedKmh) : '—'}
                       </div>
-                      <div className="text-[9px] sm:text-[10px] tracking-[0.05em] uppercase text-white/40 whitespace-nowrap mt-0.5">
+                      <div className="text-[9px] tracking-[0.04em] uppercase text-white/40 whitespace-nowrap mt-0.5">
                         {prefs.unit === 'mph' ? 'MPH' : 'KM/H'}
                       </div>
                     </div>
@@ -1075,6 +1342,8 @@ export default function App() {
                     navStarted={navStarted}
                     renderSettings={prefs.globeRender}
                     ts7Optimized={prefs.ts7Optimized}
+                    liveSpeedKmh={liveSpeedKmh}
+                    unit={prefs.unit}
                     onExpandNav={() => setActiveTab('nav')}
                     onLaunchExternalNav={(p) => handleLaunchExternalNav(p)}
                     onStartDriving={handleBeginDrivingNavigation}
@@ -1108,6 +1377,8 @@ export default function App() {
               isNavigating={isNavigating}
               navStarted={navStarted}
               renderSettings={prefs.globeRender}
+              liveSpeedKmh={liveSpeedKmh}
+              unit={prefs.unit}
               onStartNavigation={(route) => handleStartNavigation(route, true)}
               onStartDriving={handleBeginDrivingNavigation}
               onStopNavigation={handleStopNavigation}
@@ -1172,6 +1443,21 @@ export default function App() {
               trackCount={tracks.length}
             />
           )}
+
+          {activeTab === 'maintenance' && (
+            <MaintenanceView
+              fuelSettings={fuelSettings}
+              history={driveHistory}
+              activeDriveSec={driveSec}
+              activeStopSec={stopSec}
+              activeLiters={fuelUsedL}
+              driveMode={driveMode}
+              onOpenPriceModal={() => setFuelPriceModalOpen(true)}
+              onSaveCurrentDrive={handleSaveAndResetDrive}
+              onDeleteHistoryEntry={handleDeleteHistoryEntry}
+              onToast={showToast}
+            />
+          )}
         </main>
 
         {/* Bottom MP3 bar shown on secondary app screens so Home stays clean like the reference photo */}
@@ -1209,7 +1495,34 @@ export default function App() {
           outsideTempC={outsideTempC}
           driveMode={driveMode}
           reducedFx={prefs.ts7Optimized}
+          onCycleDriveMode={cycleDriveMode}
           onClose={() => setSpeedometerOpen(false)}
+        />
+      )}
+
+      {/* Fuel Price & Currency Dialog (long-press Petrol Used cell or click Fuel Price in report) */}
+      {fuelPriceModalOpen && (
+        <FuelPriceModal
+          initialSettings={fuelSettings}
+          onSave={(next) => {
+            setFuelSettings(next);
+            showToast(`Saved ${next.pricePerLiter.toFixed(2)} ${next.currency}/L`);
+          }}
+          onClose={() => setFuelPriceModalOpen(false)}
+        />
+      )}
+
+      {/* Reset Journey Dialog (long-press Drive Time | Stop Time cell) */}
+      {resetModalOpen && (
+        <ResetJourneyModal
+          driveSec={driveSec}
+          stopSec={stopSec}
+          fuelUsedL={fuelUsedL}
+          fuelCost={fuelCost}
+          currency={fuelSettings.currency}
+          onSaveAndReset={handleSaveAndResetDrive}
+          onResetOnly={handleResetJourneyOnly}
+          onClose={() => setResetModalOpen(false)}
         />
       )}
 

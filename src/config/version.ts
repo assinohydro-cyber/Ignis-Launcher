@@ -1,5 +1,5 @@
-export const APP_VERSION = '1.0.9';
-export const APP_BUILD = 109;
+export const APP_VERSION = '1.0.17';
+export const APP_BUILD = 117;
 export const APP_CHANNEL = 'stable';
 
 export const DEFAULT_GITHUB_REPO = '';

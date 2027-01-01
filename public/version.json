@@ -1,8 +1,8 @@
 {
-  "version": "1.0.9",
-  "build": 109,
+  "version": "1.0.17",
+  "build": 117,
   "channel": "stable",
-  "releaseDate": "2026-12-31",
-  "releaseNotes": "Added an Update button opposite SPORT on the top row of the main screen to check current vs available version and trigger an update directly.",
+  "releaseDate": "2027-01-01",
+  "releaseNotes": "Removed the duplicate black 'IGNIS / Starting launcher…' screen that appeared before the custom boot screen and preloaded the official boot image on pure black so only your boot screen appears on startup.",
   "githubRepo": ""
 }

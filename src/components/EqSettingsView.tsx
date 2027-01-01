@@ -425,6 +425,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   [
                     ['google-maps', 'Google Maps'],
                     ['waze', 'Waze'],
+                    ['magic-earth', 'Magic Earth'],
                     ['osmand', 'OsmAnd'],
                   ] as Array<[NavProvider, string]>
                 ).map(([id, label]) => (

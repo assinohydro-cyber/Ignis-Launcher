@@ -1,11 +1,17 @@
-const CACHE_NAME = 'ignis-launcher-v1.0.9';
+const CACHE_NAME = 'ignis-launcher-v1.0.17';
+const OFFLINE_MAP_CACHE = 'ignis-offline-maps-v1';
 const BYPASS_PATHS = ['/version.json', '/api/'];
 
 self.addEventListener('install', (event) => {
-  // Activate immediately so updates apply without waiting for tabs to close
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(['/']).catch(() => {}))
+    caches
+      .open(CACHE_NAME)
+      .then((cache) =>
+        cache
+          .addAll(['/', './offline-maps/qatar-3d.json', './assets/aistudio/1798618970872_b09cfb84.jpg'])
+          .catch(() => {})
+      )
   );
 });
 
@@ -15,7 +21,12 @@ self.addEventListener('activate', (event) => {
       const keys = await caches.keys();
       await Promise.all(
         keys
-          .filter((key) => key !== CACHE_NAME && key.startsWith('ignis-launcher-'))
+          .filter(
+            (key) =>
+              key !== CACHE_NAME &&
+              key !== OFFLINE_MAP_CACHE &&
+              key.startsWith('ignis-launcher-')
+          )
           .map((key) => caches.delete(key))
       );
       await self.clients.claim();
@@ -32,7 +43,11 @@ self.addEventListener('message', (event) => {
     event.waitUntil(
       (async () => {
         const keys = await caches.keys();
-        await Promise.all(keys.map((key) => caches.delete(key)));
+        await Promise.all(
+          keys
+            .filter((key) => key !== OFFLINE_MAP_CACHE)
+            .map((key) => caches.delete(key))
+        );
       })()
     );
   }
@@ -43,6 +58,31 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
+
+  // Offline-first map tiles & bundled Qatar 3D map data
+  if (
+    url.hostname.includes('tiles.openfreemap.org') ||
+    url.pathname.includes('offline-maps/')
+  ) {
+    event.respondWith(
+      (async () => {
+        const mapCache = await caches.open(OFFLINE_MAP_CACHE);
+        const cached = await mapCache.match(req);
+        if (cached) return cached;
+        try {
+          const fresh = await fetch(req);
+          if (fresh && fresh.ok) {
+            mapCache.put(req, fresh.clone()).catch(() => {});
+          }
+          return fresh;
+        } catch {
+          return cached || new Response('', { status: 504 });
+        }
+      })()
+    );
+    return;
+  }
+
   if (url.origin !== self.location.origin) return;
 
   // Never serve stale version manifest or API responses

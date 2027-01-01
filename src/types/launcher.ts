@@ -5,11 +5,12 @@ export type LauncherTab =
   | 'radio'
   | 'phone'
   | 'eq'
+  | 'maintenance'
   | 'settings';
 
 export type DomeEffect = 'clear' | 'volumetric' | 'optical';
 
-export type NavProvider = 'google-maps' | 'waze' | 'osmand';
+export type NavProvider = 'google-maps' | 'waze' | 'osmand' | 'magic-earth';
 
 export interface GlobeRenderSettings {
   inverseKinematics: boolean;

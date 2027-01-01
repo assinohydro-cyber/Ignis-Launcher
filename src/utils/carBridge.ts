@@ -57,6 +57,8 @@ declare global {
 
 export const YOUTUBE_KIDS_PACKAGE = 'com.google.android.apps.youtube.kids';
 export const YOUTUBE_KIDS_WEB_URL = 'https://www.youtubekids.com/';
+export const MAGIC_EARTH_PACKAGE = 'com.generalmagic.magicearth';
+export const OSMAND_PACKAGES = ['net.osmand.plus', 'net.osmand'];
 
 export function getNativeBridge(): IgnisNativeBridgeApi | null {
   if (typeof window === 'undefined') return null;
@@ -151,6 +153,38 @@ export function launchYouTubeKidsApp(bounds?: MiniScreenBounds): 'freeform' | 'n
 
   window.open(YOUTUBE_KIDS_WEB_URL, '_blank', 'noopener,noreferrer');
   return 'web';
+}
+
+/**
+ * Attempts to launch an offline turn-by-turn navigation companion (Magic Earth or OsmAnd)
+ * directly on the Android head unit, falling back to a standard geo: intent.
+ */
+export function launchOfflineNavApp(
+  provider: 'magic-earth' | 'osmand',
+  lat: number,
+  lng: number,
+  query?: string | null
+): 'native' | 'geo' {
+  const bridge = getNativeBridge();
+  const packages =
+    provider === 'magic-earth' ? [MAGIC_EARTH_PACKAGE] : OSMAND_PACKAGES;
+
+  if (bridge?.launchApp) {
+    for (const pkg of packages) {
+      try {
+        if (bridge.launchApp(pkg)) {
+          return 'native';
+        }
+      } catch {
+        // Try next package or geo: fallback
+      }
+    }
+  }
+
+  const encoded = query ? encodeURIComponent(query) : '';
+  const geoUrl = `geo:${lat},${lng}${encoded ? `?q=${encoded}` : ''}`;
+  window.location.href = geoUrl;
+  return 'geo';
 }
 
 /**

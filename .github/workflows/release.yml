@@ -59,7 +59,7 @@ jobs:
             IS_TAG="false"
           fi
           CLEAN_VER="${RAW_VER#v}"
-          BUILD_NUM=$((100 + GITHUB_RUN_NUMBER))
+          BUILD_NUM=$((200 + GITHUB_RUN_NUMBER))
           TODAY=$(date -u +%Y-%m-%d)
           echo "version=${CLEAN_VER}" >> "$GITHUB_OUTPUT"
           echo "tag=v${CLEAN_VER}" >> "$GITHUB_OUTPUT"
@@ -308,8 +308,8 @@ jobs:
           <resources>
               <style name="IgnisTheme" parent="Theme.AppCompat.NoActionBar">
                   <item name="android:windowFullscreen">true</item>
-                  <item name="android:windowBackground">#101114</item>
-                  <item name="android:colorBackground">#101114</item>
+                  <item name="android:windowBackground">#000000</item>
+                  <item name="android:colorBackground">#000000</item>
               </style>
           </resources>
           EOF
@@ -340,7 +340,9 @@ jobs:
                   <package android:name="com.google.android.apps.youtube.kids" />
                   <package android:name="com.google.android.apps.maps" />
                   <package android:name="com.waze" />
+                  <package android:name="com.generalmagic.magicearth" />
                   <package android:name="net.osmand" />
+                  <package android:name="net.osmand.plus" />
               </queries>
 
               <application
@@ -424,51 +426,77 @@ jobs:
           cat << EOF > android/app/src/main/java/qa/camry/launcher210178/AutoUpdater.kt
           package qa.camry.launcher210178
 
-          import android.app.DownloadManager
-          import android.content.BroadcastReceiver
           import android.content.Context
           import android.content.Intent
-          import android.content.IntentFilter
           import android.net.ConnectivityManager
           import android.net.Network
-          import android.net.Uri
-          import android.os.Build
-          import android.os.Environment
           import android.os.Handler
           import android.os.Looper
-          import android.provider.Settings
-          import androidx.core.content.FileProvider
           import org.json.JSONObject
+          import java.io.BufferedInputStream
           import java.io.File
+          import java.io.FileOutputStream
           import java.net.HttpURLConnection
           import java.net.URL
+          import java.util.zip.ZipInputStream
           import kotlin.concurrent.thread
 
           object AutoUpdater {
               private const val GITHUB_REPO = "${REPO}"
               private const val CHECK_INTERVAL_MS = 15L * 60L * 1000L
-              private const val MIN_CHECK_GAP_MS = 90L * 1000L
+              private const val MIN_CHECK_GAP_MS = 45L * 1000L
+              private const val PREFS_NAME = "ignis_ota_prefs"
+              private const val KEY_OTA_VERSION = "ota_version"
+              private const val OTA_DIR_NAME = "ota_www"
+              private const val OTA_NEXT_DIR_NAME = "ota_www_next"
+              private const val BUNDLE_NAME = "ignis-web-bundle.zip"
 
               @Volatile
               private var lastCheckMs: Long = 0L
               @Volatile
               private var activeVersionDownload: String? = null
               @Volatile
-              private var promptedInstallPerm: Boolean = false
-              @Volatile
               private var schedulerStarted: Boolean = false
+
+              var onOtaApplied: ((String) -> Unit)? = null
 
               private val mainHandler = Handler(Looper.getMainLooper())
 
-              fun startAutoCheckLoop(context: Context, currentVersion: String) {
+              fun getEffectiveVersion(context: Context, apkVersion: String): String {
+                  val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                  val saved = prefs.getString(KEY_OTA_VERSION, null)?.trim().orEmpty()
+                  val otaDir = File(context.filesDir, OTA_DIR_NAME)
+                  if (saved.isNotBlank() && File(otaDir, "index.html").exists()) {
+                      if (compareVersions(saved, apkVersion) >= 0) {
+                          return saved
+                      }
+                      // Installed APK is newer than old cached OTA bundle; clean up stale OTA
+                      try {
+                          otaDir.deleteRecursively()
+                          prefs.edit().remove(KEY_OTA_VERSION).apply()
+                      } catch (_: Exception) {}
+                  }
+                  return apkVersion
+              }
+
+              fun shouldUseOtaBundle(context: Context, apkVersion: String): Boolean {
+                  val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                  val saved = prefs.getString(KEY_OTA_VERSION, null)?.trim().orEmpty()
+                  val otaDir = File(context.filesDir, OTA_DIR_NAME)
+                  return saved.isNotBlank() &&
+                      File(otaDir, "index.html").exists() &&
+                      compareVersions(saved, apkVersion) >= 0
+              }
+
+              fun startAutoCheckLoop(context: Context, apkVersion: String) {
                   val appCtx = context.applicationContext
-                  checkAndUpdate(appCtx, currentVersion, force = true)
+                  checkAndUpdate(appCtx, apkVersion, force = true)
                   if (schedulerStarted) return
                   schedulerStarted = true
 
                   val periodic = object : Runnable {
                       override fun run() {
-                          checkAndUpdate(appCtx, currentVersion, force = false)
+                          checkAndUpdate(appCtx, apkVersion, force = false)
                           mainHandler.postDelayed(this, CHECK_INTERVAL_MS)
                       }
                   }
@@ -478,20 +506,19 @@ jobs:
                       val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
                       cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                           override fun onAvailable(network: Network) {
-                              checkAndUpdate(appCtx, currentVersion, force = false)
+                              checkAndUpdate(appCtx, apkVersion, force = false)
                           }
                       })
-                  } catch (_: Exception) {
-                      // Older vendor ROMs may restrict network callbacks
-                  }
+                  } catch (_: Exception) {}
               }
 
-              fun checkAndUpdate(context: Context, currentVersion: String, force: Boolean = false) {
+              fun checkAndUpdate(context: Context, apkVersion: String, force: Boolean = false) {
                   val now = System.currentTimeMillis()
                   if (!force && now - lastCheckMs < MIN_CHECK_GAP_MS) return
                   lastCheckMs = now
 
                   val appCtx = context.applicationContext
+                  val currentVersion = getEffectiveVersion(appCtx, apkVersion)
                   thread {
                       try {
                           if (GITHUB_REPO.isBlank() || !GITHUB_REPO.contains("/")) return@thread
@@ -512,52 +539,23 @@ jobs:
                           if (activeVersionDownload == remoteTag) return@thread
 
                           val assets = json.optJSONArray("assets") ?: return@thread
-                          var apkUrl: String? = null
+                          var bundleUrl: String? = null
                           for (i in 0 until assets.length()) {
                               val asset = assets.getJSONObject(i)
-                              if (asset.optString("name").endsWith(".apk", ignoreCase = true)) {
-                                  apkUrl = asset.optString("browser_download_url")
+                              val name = asset.optString("name")
+                              if (name.equals(BUNDLE_NAME, ignoreCase = true) || name.endsWith("web-bundle.zip", ignoreCase = true)) {
+                                  bundleUrl = asset.optString("browser_download_url")
                                   break
                               }
                           }
-                          if (apkUrl.isNullOrBlank()) return@thread
-
-                          val fileName = "ignis-update-\$remoteTag.apk"
-                          val downloadsDir = appCtx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                          val targetFile = if (downloadsDir != null) File(downloadsDir, fileName) else null
-                          if (targetFile != null && targetFile.exists()) {
-                              targetFile.delete()
-                          }
-
-                          val dm = appCtx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                          val req = DownloadManager.Request(Uri.parse(apkUrl))
-                              .setTitle("Ignis Launcher v\$remoteTag")
-                              .setDescription("Downloading automatic update…")
-                              .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                              .setMimeType("application/vnd.android.package-archive")
-                              .setDestinationInExternalFilesDir(
-                                  appCtx,
-                                  Environment.DIRECTORY_DOWNLOADS,
-                                  fileName
-                              )
-
-                          activeVersionDownload = remoteTag
-                          val downloadId = dm.enqueue(req)
-
-                          val receiver = object : BroadcastReceiver() {
-                              override fun onReceive(ctx: Context, intent: Intent) {
-                                  val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
-                                  if (id != downloadId) return
-                                  try { ctx.unregisterReceiver(this) } catch (_: Exception) {}
-                                  activeVersionDownload = null
-                                  promptInstallApk(ctx, dm, downloadId, targetFile)
+                          // Silent background OTA update: zero APK installer popup required!
+                          if (!bundleUrl.isNullOrBlank()) {
+                              activeVersionDownload = remoteTag
+                              val ok = downloadAndApplyWebBundle(appCtx, bundleUrl, remoteTag)
+                              activeVersionDownload = null
+                              if (ok) {
+                                  mainHandler.post { onOtaApplied?.invoke(remoteTag) }
                               }
-                          }
-                          val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
-                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                              appCtx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
-                          } else {
-                              appCtx.registerReceiver(receiver, filter)
                           }
                       } catch (_: Exception) {
                           activeVersionDownload = null
@@ -565,47 +563,97 @@ jobs:
                   }
               }
 
-              private fun promptInstallApk(
-                  ctx: Context,
-                  dm: DownloadManager,
-                  downloadId: Long,
-                  targetFile: File?
-              ) {
-                  try {
-                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                          !ctx.packageManager.canRequestPackageInstalls()
-                      ) {
-                          if (!promptedInstallPerm) {
-                              promptedInstallPerm = true
-                              val settingsIntent = Intent(
-                                  Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                  Uri.parse("package:\${ctx.packageName}")
-                              ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                              ctx.startActivity(settingsIntent)
-                          }
-                          return
+              private fun openFollowingRedirects(rawUrl: String, maxHops: Int = 5): HttpURLConnection? {
+                  var current = rawUrl
+                  repeat(maxHops) {
+                      val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                          connectTimeout = 15000
+                          readTimeout = 30000
+                          instanceFollowRedirects = false
+                          setRequestProperty("User-Agent", "IgnisLauncher-OTA")
                       }
-
-                      val apkUri: Uri = if (targetFile != null && targetFile.exists()) {
-                          FileProvider.getUriForFile(
-                              ctx,
-                              "\${ctx.packageName}.fileprovider",
-                              targetFile
-                          )
+                      val code = conn.responseCode
+                      if (code in listOf(301, 302, 303, 307, 308)) {
+                          val next = conn.getHeaderField("Location")
+                          conn.disconnect()
+                          if (next.isNullOrBlank()) return null
+                          current = next
+                      } else if (code == 200) {
+                          return conn
                       } else {
-                          dm.getUriForDownloadedFile(downloadId) ?: return
+                          conn.disconnect()
+                          return null
+                      }
+                  }
+                  return null
+              }
+
+              private fun downloadAndApplyWebBundle(context: Context, url: String, version: String): Boolean {
+                  val tempZip = File(context.cacheDir, "ignis-ota-\$version.zip")
+                  val nextDir = File(context.filesDir, OTA_NEXT_DIR_NAME)
+                  val liveDir = File(context.filesDir, OTA_DIR_NAME)
+                  val backupDir = File(context.filesDir, "\${OTA_DIR_NAME}_bak")
+
+                  return try {
+                      if (tempZip.exists()) tempZip.delete()
+                      val conn = openFollowingRedirects(url) ?: return false
+                      conn.inputStream.use { input ->
+                          FileOutputStream(tempZip).use { output ->
+                              input.copyTo(output, bufferSize = 16 * 1024)
+                          }
+                      }
+                      conn.disconnect()
+
+                      if (nextDir.exists()) nextDir.deleteRecursively()
+                      nextDir.mkdirs()
+                      val canonicalRoot = nextDir.canonicalPath + File.separator
+
+                      ZipInputStream(BufferedInputStream(tempZip.inputStream())).use { zis ->
+                          var entry = zis.nextEntry
+                          while (entry != null) {
+                              val cleanName = entry.name.replace('\\\\', '/').trimStart('/')
+                              if (cleanName.isNotBlank() && !cleanName.contains("..")) {
+                                  val outFile = File(nextDir, cleanName)
+                                  val canonicalOut = outFile.canonicalPath
+                                  if (canonicalOut.startsWith(canonicalRoot)) {
+                                      if (entry.isDirectory) {
+                                          outFile.mkdirs()
+                                      } else {
+                                          outFile.parentFile?.mkdirs()
+                                          FileOutputStream(outFile).use { fos ->
+                                              zis.copyTo(fos, bufferSize = 8 * 1024)
+                                          }
+                                      }
+                                  }
+                              }
+                              zis.closeEntry()
+                              entry = zis.nextEntry
+                          }
+                      }
+                      tempZip.delete()
+
+                      if (!File(nextDir, "index.html").exists()) {
+                          nextDir.deleteRecursively()
+                          return false
                       }
 
-                      val install = Intent(Intent.ACTION_VIEW).apply {
-                          setDataAndType(apkUri, "application/vnd.android.package-archive")
-                          addFlags(
-                              Intent.FLAG_ACTIVITY_NEW_TASK or
-                                  Intent.FLAG_GRANT_READ_URI_PERMISSION
-                          )
+                      if (backupDir.exists()) backupDir.deleteRecursively()
+                      if (liveDir.exists()) liveDir.renameTo(backupDir)
+                      if (!nextDir.renameTo(liveDir)) {
+                          if (backupDir.exists()) backupDir.renameTo(liveDir)
+                          return false
                       }
-                      ctx.startActivity(install)
+                      if (backupDir.exists()) backupDir.deleteRecursively()
+
+                      context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                          .edit()
+                          .putString(KEY_OTA_VERSION, version)
+                          .apply()
+                      true
                   } catch (_: Exception) {
-                      // Will retry on next check cycle
+                      try { tempZip.delete() } catch (_: Exception) {}
+                      try { nextDir.deleteRecursively() } catch (_: Exception) {}
+                      false
                   }
               }
 
@@ -846,6 +894,7 @@ jobs:
                       "woff" -> "font/woff"
                       "ttf" -> "font/ttf"
                       "wasm" -> "application/wasm"
+                      "pbf" -> "application/x-protobuf"
                       "mp3" -> "audio/mpeg"
                       "wav" -> "audio/wav"
                       else -> MimeTypeMap.getSingleton()
@@ -865,14 +914,24 @@ jobs:
                   val assetLoader = WebViewAssetLoader.Builder()
                       .addPathHandler("/") { rawPath ->
                           val clean = if (rawPath.isBlank() || rawPath == "/") "index.html" else rawPath.trimStart('/')
+                          val mime = mimeTypeForPath(clean)
+                          val charset = if (
+                              mime.startsWith("text/") ||
+                              mime == "application/json" ||
+                              mime == "application/manifest+json"
+                          ) "UTF-8" else null
+                          // Prefer silently-updated OTA bundle in filesDir/ota_www when newer than APK assets
+                          if (AutoUpdater.shouldUseOtaBundle(this, "${VER}")) {
+                              try {
+                                  val otaRoot = File(filesDir, "ota_www").canonicalPath + File.separator
+                                  val candidate = File(filesDir, "ota_www/\$clean")
+                                  if (candidate.canonicalPath.startsWith(otaRoot) && candidate.isFile) {
+                                      return@addPathHandler WebResourceResponse(mime, charset, candidate.inputStream())
+                                  }
+                              } catch (_: Exception) {}
+                          }
                           try {
                               val stream = assets.open("www/\$clean")
-                              val mime = mimeTypeForPath(clean)
-                              val charset = if (
-                                  mime.startsWith("text/") ||
-                                  mime == "application/json" ||
-                                  mime == "application/manifest+json"
-                              ) "UTF-8" else null
                               WebResourceResponse(mime, charset, stream)
                           } catch (_: Exception) {
                               null
@@ -940,6 +999,14 @@ jobs:
                   }
 
                   // Serve bundled dist/ over a secure HTTPS origin so ES modules, fetch, & GPS work cleanly
+                  AutoUpdater.onOtaApplied = { _ ->
+                      runOnUiThread {
+                          if (::webView.isInitialized) {
+                              webView.clearCache(true)
+                              webView.loadUrl("https://appassets.androidplatform.net/index.html")
+                          }
+                      }
+                  }
                   webView.loadUrl("https://appassets.androidplatform.net/index.html")
                   playStartupMp3()
                   registerCanbusOutsideTempReceiver()
@@ -1134,6 +1201,27 @@ jobs:
           }
           EOF
 
+      - name: Package silent OTA web bundle (ignis-web-bundle.zip)
+        run: |
+          python3 - << 'PYEOF'
+          import os, zipfile
+          out_path = "ignis-web-bundle.zip"
+          root = "dist"
+          with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zf:
+              for dirpath, _, filenames in os.walk(root):
+                  for fn in filenames:
+                      full = os.path.join(dirpath, fn)
+                      rel = os.path.relpath(full, root)
+                      zf.write(full, rel)
+          print(f"Created {out_path} ({os.path.getsize(out_path)} bytes)")
+          PYEOF
+
+      - name: Restore persistent signing keystore cache (prevents "App not installed" mismatch)
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: ignis-persistent-debug-keystore-v1
+
       - name: Compile Android APK (ignis-launcher.apk)
         working-directory: android
         env:
@@ -1144,6 +1232,16 @@ jobs:
         run: |
           if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
             echo "${ANDROID_KEYSTORE_BASE64}" | base64 -d > app/ignis-release.jks
+            echo "Using custom ANDROID_KEYSTORE_BASE64 signing key"
+          elif [ -f ~/.android/debug.keystore ]; then
+            echo "Reusing cached persistent debug.keystore for seamless in-place updates"
+          else
+            mkdir -p ~/.android
+            keytool -genkey -v -keystore ~/.android/debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Ignis Launcher,O=Ignis,C=QA"
+            echo "Generated initial persistent debug.keystore (cached for future updates)"
           fi
           gradle --no-daemon :app:assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk ../ignis-launcher.apk
@@ -1154,6 +1252,7 @@ jobs:
           name: ignis-launcher-apk-v${{ steps.ver.outputs.version }}-b${{ steps.ver.outputs.build }}
           path: |
             ignis-launcher.apk
+            ignis-web-bundle.zip
             dist/version.json
           retention-days: 90
 
@@ -1167,6 +1266,7 @@ jobs:
           make_latest: "true"
           files: |
             ignis-launcher.apk
+            ignis-web-bundle.zip
             dist/version.json
           generate_release_notes: true
 
