@@ -7,7 +7,7 @@ import {
   Music2,
   Phone,
   Power,
-  Sun,
+  Settings,
   Wifi,
   Wrench,
 } from 'lucide-react';
@@ -16,7 +16,6 @@ import { LauncherTab } from '../types/launcher';
 interface LeftMenuRailProps {
   activeTab: LauncherTab | 'apps';
   onSelectTab: (tab: LauncherTab | 'apps') => void;
-  onToggleGlow: () => void;
   onTriggerStartSequence: () => void;
   onOpenWifi: () => void;
   onOpenBluetooth: () => void;
@@ -40,7 +39,6 @@ const MENU_ITEMS: Array<{
 export const LeftMenuRail: React.FC<LeftMenuRailProps> = ({
   activeTab,
   onSelectTab,
-  onToggleGlow,
   onTriggerStartSequence,
   onOpenWifi,
   onOpenBluetooth,
@@ -147,19 +145,23 @@ export const LeftMenuRail: React.FC<LeftMenuRailProps> = ({
           <div className="flex items-center justify-center gap-2 w-full">
             <button
               type="button"
-              onClick={onToggleGlow}
-              title="Toggle studio lighting"
-              aria-label="Toggle studio lighting"
-              className="w-[40px] h-[40px] rounded-full hover:bg-white/[0.08] text-white/42 hover:text-white/90 flex items-center justify-center transition-colors cursor-pointer"
+              onClick={() => onSelectTab(activeTab === 'settings' ? 'home' : 'settings')}
+              title="Launcher settings"
+              aria-label="Launcher settings"
+              className={`w-[40px] h-[40px] rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                activeTab === 'settings'
+                  ? 'bg-[#dfe3e8] text-[#17191d] shadow-[0_4px_16px_rgba(0,0,0,0.4)]'
+                  : 'hover:bg-white/[0.08] text-white/48 hover:text-white/95'
+              }`}
             >
-              <Sun className="w-[19px] h-[19px]" />
+              <Settings className="w-[19px] h-[19px]" />
             </button>
             <button
               type="button"
               onClick={onTriggerStartSequence}
               title="Replay car startup sequence"
               aria-label="Replay car startup sequence"
-              className="w-[40px] h-[40px] rounded-full hover:bg-white/[0.08] text-white/42 hover:text-white/90 flex items-center justify-center transition-colors cursor-pointer"
+              className="w-[40px] h-[40px] rounded-full hover:bg-white/[0.08] text-white/48 hover:text-white/95 flex items-center justify-center transition-colors cursor-pointer"
             >
               <Power className="w-[18px] h-[18px]" />
             </button>

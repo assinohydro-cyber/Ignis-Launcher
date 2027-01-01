@@ -46,19 +46,24 @@ import { ResetJourneyModal } from './components/ResetJourneyModal';
 import { MaintenanceView } from './components/MaintenanceView';
 import {
   DriveHistoryEntry,
+  FuelDataSource,
   FuelSettings,
+  MAX_TELEMETRY_DT_SEC,
+  SpeedDataSource,
+  TelemetryDebugSnapshot,
   clearActiveDrive,
-  formatSplitTimer,
+  formatElapsedMs,
+  formatHalfUp,
   loadActiveDrive,
   loadDriveHistory,
   loadFuelSettings,
+  sanitizeFuelRateSample,
   saveActiveDrive,
   saveDriveHistory,
   saveFuelSettings,
 } from './utils/fuelStore';
 import {
   ConnectivityStatus,
-  estimateFuelRateLph,
   launchOfflineNavApp,
   openBluetoothScreen,
   openWifiScreen,
@@ -142,10 +147,22 @@ export default function App() {
   const [driveMode, setDriveMode] = useState<'SPORT' | 'NORMAL' | 'ECO'>('SPORT');
   const [outsideTempC, setOutsideTempC] = useState<number | null>(null);
   const [carFuelRateLph, setCarFuelRateLph] = useState<number | null>(null);
+  const [pid015eSupported, setPid015eSupported] = useState<boolean>(false);
   const [carSpeedKmh, setCarSpeedKmh] = useState<number | null>(null);
-  const [driveSec, setDriveSec] = useState<number>(0);
-  const [stopSec, setStopSec] = useState<number>(0);
-  const [fuelUsedL, setFuelUsedL] = useState<number>(0);
+  const [carRpm, setCarRpm] = useState<number | null>(null);
+  const [carMafGps, setCarMafGps] = useState<number | null>(null);
+  const [carStftPct, setCarStftPct] = useState<number | null>(null);
+  const [carLtftPct, setCarLtftPct] = useState<number | null>(null);
+  const [ignitionOn, setIgnitionOn] = useState<boolean>(true);
+  const [driveTimeMs, setDriveTimeMs] = useState<number>(() => loadActiveDrive()?.driveTimeMs ?? 0);
+  const [stopTimeMs, setStopTimeMs] = useState<number>(() => loadActiveDrive()?.stopTimeMs ?? 0);
+  const [tripFuelLitersExact, setTripFuelLitersExact] = useState<number>(
+    () => loadActiveDrive()?.tripFuelLitersExact ?? 0
+  );
+  const [fuelSource, setFuelSource] = useState<FuelDataSource>(
+    () => loadActiveDrive()?.fuelSource ?? 'estimated'
+  );
+  const [debugTelemetry, setDebugTelemetry] = useState<TelemetryDebugSnapshot | null>(null);
   const [fuelSettings, setFuelSettings] = useState<FuelSettings>(loadFuelSettings);
   const [driveHistory, setDriveHistory] = useState<DriveHistoryEntry[]>(loadDriveHistory);
   const [fuelPriceModalOpen, setFuelPriceModalOpen] = useState(false);
@@ -207,7 +224,7 @@ export default function App() {
     return () => window.clearInterval(id);
   }, []);
 
-  // Native car telemetry bridge (outside temp, fuel rate, speed directly from vehicle CAN/OBD — NO internet weather!)
+  // Native car telemetry bridge (outside temp, OBD PID 01 5E, MAF, trims, RPM, speed, monotonic clock)
   useEffect(() => {
     window.IgnisCarBridge = {
       updateVehicle: (payload) => {
@@ -217,8 +234,32 @@ export default function App() {
         if (typeof payload.fuelRateLph === 'number' && Number.isFinite(payload.fuelRateLph)) {
           setCarFuelRateLph(payload.fuelRateLph);
         }
-        if (typeof payload.speedKmh === 'number' && Number.isFinite(payload.speedKmh)) {
-          setCarSpeedKmh(payload.speedKmh);
+        if (typeof payload.pid015eSupported === 'boolean') {
+          setPid015eSupported(payload.pid015eSupported);
+        }
+        const obdSpd =
+          typeof payload.obdSpeedKmh === 'number' && Number.isFinite(payload.obdSpeedKmh)
+            ? payload.obdSpeedKmh
+            : typeof payload.speedKmh === 'number' && Number.isFinite(payload.speedKmh)
+            ? payload.speedKmh
+            : null;
+        if (obdSpd !== null) {
+          setCarSpeedKmh(Math.max(0, obdSpd));
+        }
+        if (typeof payload.rpm === 'number' && Number.isFinite(payload.rpm)) {
+          setCarRpm(Math.max(0, payload.rpm));
+        }
+        if (typeof payload.mafGps === 'number' && Number.isFinite(payload.mafGps)) {
+          setCarMafGps(Math.max(0, payload.mafGps));
+        }
+        if (typeof payload.stftPct === 'number' && Number.isFinite(payload.stftPct)) {
+          setCarStftPct(payload.stftPct);
+        }
+        if (typeof payload.ltftPct === 'number' && Number.isFinite(payload.ltftPct)) {
+          setCarLtftPct(payload.ltftPct);
+        }
+        if (typeof payload.ignitionOn === 'boolean') {
+          setIgnitionOn(payload.ignitionOn);
         }
       },
       updateConnectivity: (payload) => {
@@ -253,96 +294,200 @@ export default function App() {
     };
   }, []);
 
-  // Archive previous unsaved drive snapshot on app launch if car was turned off after >= 15s
-  useEffect(() => {
-    const prev = loadActiveDrive();
-    if (prev && prev.driveSec + prev.stopSec >= 15) {
-      const settings = loadFuelSettings();
-      const entry: DriveHistoryEntry = {
-        id: `drv-${prev.savedAt}`,
-        startedAt: prev.startedAt,
-        endedAt: prev.savedAt,
-        driveSec: prev.driveSec,
-        stopSec: prev.stopSec,
-        litersUsed: prev.litersUsed,
-        cost: prev.litersUsed * settings.pricePerLiter,
-        currency: settings.currency,
-        pricePerLiter: settings.pricePerLiter,
-        driveMode: 'NORMAL',
-      };
-      setDriveHistory((list) => {
-        const next = [entry, ...list.filter((e) => e.id !== entry.id)];
-        saveDriveHistory(next);
-        return next;
-      });
-      clearActiveDrive();
-    }
-  }, []);
-
-  // Persist fuel price & currency whenever updated
+  // Persist fuel price, currency, calc mode, calibration factor & debug flag
   useEffect(() => {
     saveFuelSettings(fuelSettings);
   }, [fuelSettings]);
 
-  // Live split Drive/Stop timer + petrol consumption integrator (prefers car fuel PID, otherwise Camry 2.5L estimate)
-  const liveSpeedKmh = carSpeedKmh !== null ? carSpeedKmh : gps.speedKmh;
-  const isMoving = liveSpeedKmh >= 2;
-  const liveSpeedRef = useRef(liveSpeedKmh);
-  const carFuelRateRef = useRef(carFuelRateLph);
-  const driveModeRef = useRef(driveMode);
-  const driveSecRef = useRef(driveSec);
-  const stopSecRef = useRef(stopSec);
-  const fuelUsedRef = useRef(fuelUsedL);
-  liveSpeedRef.current = liveSpeedKmh;
-  carFuelRateRef.current = carFuelRateLph;
-  driveModeRef.current = driveMode;
-  driveSecRef.current = driveSec;
-  stopSecRef.current = stopSec;
-  fuelUsedRef.current = fuelUsedL;
+  // Monotonic clock helper: prefers Android SystemClock.elapsedRealtime() when available
+  const getMonotonicNowMs = (): number => {
+    try {
+      const bridge = (
+        window as { IgnisNativeBridge?: { getMonotonicElapsedMs?: () => number } }
+      ).IgnisNativeBridge;
+      const nativeMs = bridge?.getMonotonicElapsedMs?.();
+      if (typeof nativeMs === 'number' && Number.isFinite(nativeMs) && nativeMs >= 0) {
+        return nativeMs;
+      }
+    } catch {
+      // Fallback to browser monotonic clock
+    }
+    return typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : 0;
+  };
 
+  // Prefer OBD vehicle speed with GPS speed fallback
+  const speedSource: SpeedDataSource =
+    carSpeedKmh !== null ? 'obd' : gps.source !== 'default' ? 'gps' : 'none';
+  const liveSpeedKmh = carSpeedKmh !== null ? carSpeedKmh : gps.speedKmh;
+  const isMoving = liveSpeedKmh >= fuelSettings.movingThresholdKmh;
+
+  const liveSpeedRef = useRef(liveSpeedKmh);
+  const speedSourceRef = useRef<SpeedDataSource>(speedSource);
+  const carFuelRateRef = useRef(carFuelRateLph);
+  const pid015eRef = useRef(pid015eSupported);
+  const mafRef = useRef(carMafGps);
+  const stftRef = useRef(carStftPct);
+  const ltftRef = useRef(carLtftPct);
+  const rpmRef = useRef(carRpm);
+  const ignitionRef = useRef(ignitionOn);
+  const driveModeRef = useRef(driveMode);
+  const fuelSettingsRef = useRef(fuelSettings);
+  const driveTimeMsRef = useRef(driveTimeMs);
+  const stopTimeMsRef = useRef(stopTimeMs);
+  const tripFuelExactRef = useRef(tripFuelLitersExact);
+  const fuelSourceRef = useRef<FuelDataSource>(fuelSource);
+  const tripIdRef = useRef<string>(loadActiveDrive()?.tripId ?? `trip-${Date.now()}`);
+  const lastMonotonicRef = useRef<number>(getMonotonicNowMs());
+  const lastResetMonoRef = useRef<number>(-10000);
+
+  liveSpeedRef.current = liveSpeedKmh;
+  speedSourceRef.current = speedSource;
+  carFuelRateRef.current = carFuelRateLph;
+  pid015eRef.current = pid015eSupported;
+  mafRef.current = carMafGps;
+  stftRef.current = carStftPct;
+  ltftRef.current = carLtftPct;
+  rpmRef.current = carRpm;
+  ignitionRef.current = ignitionOn;
+  driveModeRef.current = driveMode;
+  fuelSettingsRef.current = fuelSettings;
+  driveTimeMsRef.current = driveTimeMs;
+  stopTimeMsRef.current = stopTimeMs;
+  tripFuelExactRef.current = tripFuelLitersExact;
+  fuelSourceRef.current = fuelSource;
+
+  // Restore original trip start timestamp on mount if an active trip was saved
   useEffect(() => {
-    let tick = 0;
-    const id = window.setInterval(() => {
-      tick += 1;
-      const moving = liveSpeedRef.current >= 2;
-      if (moving) {
-        driveSecRef.current += 1;
-        setDriveSec(driveSecRef.current);
-      } else {
-        stopSecRef.current += 1;
-        setStopSec(stopSecRef.current);
-      }
-      const rateLph =
-        carFuelRateRef.current !== null
-          ? carFuelRateRef.current
-          : estimateFuelRateLph(liveSpeedRef.current, driveModeRef.current);
-      if (rateLph > 0) {
-        fuelUsedRef.current += rateLph / 3600;
-        setFuelUsedL(fuelUsedRef.current);
-      }
-      if (tick % 10 === 0) {
-        saveActiveDrive({
-          startedAt: sessionStartRef.current,
-          driveSec: driveSecRef.current,
-          stopSec: stopSecRef.current,
-          litersUsed: fuelUsedRef.current,
-          savedAt: Date.now(),
-        });
-      }
-    }, 1000);
+    const prev = loadActiveDrive();
+    if (prev && prev.startedAt > 0) {
+      sessionStartRef.current = prev.startedAt;
+      tripIdRef.current = prev.tripId;
+    }
+    lastMonotonicRef.current = getMonotonicNowMs();
+  }, []);
+
+  // Monotonic Drive/Stop state machine + exact Double fuel integrator
+  useEffect(() => {
     const persistSnapshot = () => {
       saveActiveDrive({
+        tripId: tripIdRef.current,
         startedAt: sessionStartRef.current,
-        driveSec: driveSecRef.current,
-        stopSec: stopSecRef.current,
-        litersUsed: fuelUsedRef.current,
+        driveTimeMs: driveTimeMsRef.current,
+        stopTimeMs: stopTimeMsRef.current,
+        tripFuelLitersExact: tripFuelExactRef.current,
+        driveSec: Math.floor(driveTimeMsRef.current / 1000),
+        stopSec: Math.floor(stopTimeMsRef.current / 1000),
+        litersUsed: tripFuelExactRef.current,
+        fuelSource: fuelSourceRef.current,
         savedAt: Date.now(),
       });
     };
+
+    let tick = 0;
+    lastMonotonicRef.current = getMonotonicNowMs();
+
+    const id = window.setInterval(() => {
+      tick += 1;
+      const monoNow = getMonotonicNowMs();
+      const rawDtMs = monoNow - lastMonotonicRef.current;
+      lastMonotonicRef.current = monoNow;
+
+      // Guard against negative, NaN, or sleep/reconnect wake spikes (> MAX_TELEMETRY_DT_SEC)
+      if (!Number.isFinite(rawDtMs) || rawDtMs <= 0) return;
+      const dtMs = Math.min(rawDtMs, MAX_TELEMETRY_DT_SEC * 1000);
+      const dtSeconds = dtMs / 1000;
+
+      const settings = fuelSettingsRef.current;
+      const spd = Number.isFinite(liveSpeedRef.current) ? Math.max(0, liveSpeedRef.current) : 0;
+      const rpm = rpmRef.current;
+      const moving = spd >= settings.movingThresholdKmh;
+      const tripActive =
+        driveTimeMsRef.current > 0 || stopTimeMsRef.current > 0 || tripFuelExactRef.current > 0;
+      const engineOrTripActive =
+        (typeof rpm === 'number' && rpm > 0) || ignitionRef.current || tripActive;
+
+      if (moving) {
+        driveTimeMsRef.current += dtMs;
+        setDriveTimeMs(driveTimeMsRef.current);
+      } else if (engineOrTripActive) {
+        stopTimeMsRef.current += dtMs;
+        setStopTimeMs(stopTimeMsRef.current);
+      }
+
+      const { baseRateLph, source } = sanitizeFuelRateSample(
+        settings.fuelCalcMode,
+        carFuelRateRef.current,
+        pid015eRef.current,
+        mafRef.current,
+        stftRef.current,
+        ltftRef.current,
+        rpm,
+        spd,
+        driveModeRef.current
+      );
+      const effectiveRateLph =
+        Number.isFinite(baseRateLph) && baseRateLph >= 0
+          ? baseRateLph * settings.fuelCalibrationFactor
+          : 0;
+
+      if (engineOrTripActive && effectiveRateLph > 0) {
+        const deltaLiters = effectiveRateLph * (dtSeconds / 3600);
+        if (Number.isFinite(deltaLiters) && deltaLiters > 0) {
+          tripFuelExactRef.current += deltaLiters;
+          setTripFuelLitersExact(tripFuelExactRef.current);
+        }
+      }
+
+      if (source !== fuelSourceRef.current) {
+        fuelSourceRef.current = source;
+        setFuelSource(source);
+      }
+
+      if (settings.debugTelemetryEnabled) {
+        setDebugTelemetry({
+          dtSeconds,
+          speedKmh: spd,
+          speedSource: speedSourceRef.current,
+          rpm,
+          mafGps: mafRef.current,
+          stftPct: stftRef.current,
+          ltftPct: ltftRef.current,
+          obdFuelRateLph: carFuelRateRef.current,
+          pid015eSupported: pid015eRef.current,
+          effectiveRateLph,
+          fuelSource: source,
+          calibrationFactor: settings.fuelCalibrationFactor,
+          tripFuelLitersExact: tripFuelExactRef.current,
+          tripCostQarExact: tripFuelExactRef.current * settings.pricePerLiter,
+          driveTimeMs: driveTimeMsRef.current,
+          stopTimeMs: stopTimeMsRef.current,
+          isMoving: moving,
+          ignitionOn: engineOrTripActive,
+        });
+      }
+
+      if (tick % 5 === 0) {
+        persistSnapshot();
+      }
+    }, 1000);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        persistSnapshot();
+      } else {
+        // Prevent wake jump from inflating timers or fuel on resume
+        lastMonotonicRef.current = getMonotonicNowMs();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pagehide', persistSnapshot);
     window.addEventListener('beforeunload', persistSnapshot);
     return () => {
       window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pagehide', persistSnapshot);
       window.removeEventListener('beforeunload', persistSnapshot);
       persistSnapshot();
@@ -826,22 +971,40 @@ export default function App() {
     month: 'long',
     year: 'numeric',
   });
+  const driveSec = Math.floor(driveTimeMs / 1000);
+  const stopSec = Math.floor(stopTimeMs / 1000);
   const driveMinutes = Math.floor(driveSec / 60);
-  const fuelCost = fuelUsedL * fuelSettings.pricePerLiter;
+  // Exact Double cost formula: NEVER multiply already-rounded UI liters!
+  const tripCostQarExact = tripFuelLitersExact * fuelSettings.pricePerLiter;
 
-  const handleSaveAndResetDrive = () => {
-    const totalSec = driveSec + stopSec;
-    if (totalSec >= 5 || fuelUsedL >= 0.01) {
+  const performTripReset = (saveToHistory: boolean) => {
+    const monoNow = getMonotonicNowMs();
+    // Duplicate reset guard: ignore accidental double-tap within 800ms
+    if (monoNow - lastResetMonoRef.current < 800) return;
+    lastResetMonoRef.current = monoNow;
+
+    const curDriveMs = driveTimeMsRef.current;
+    const curStopMs = stopTimeMsRef.current;
+    const curLitersExact = tripFuelExactRef.current;
+    const curDriveSec = Math.floor(curDriveMs / 1000);
+    const curStopSec = Math.floor(curStopMs / 1000);
+
+    if (saveToHistory && (curDriveSec + curStopSec >= 5 || curLitersExact >= 0.005)) {
+      const exactCost = curLitersExact * fuelSettings.pricePerLiter;
       const entry: DriveHistoryEntry = {
-        id: `drv-${Date.now()}`,
+        id: `drv-${tripIdRef.current}-${Date.now()}`,
         startedAt: sessionStartRef.current,
         endedAt: Date.now(),
-        driveSec,
-        stopSec,
-        litersUsed: fuelUsedL,
-        cost: fuelUsedL * fuelSettings.pricePerLiter,
+        driveSec: curDriveSec,
+        stopSec: curStopSec,
+        driveTimeMs: curDriveMs,
+        stopTimeMs: curStopMs,
+        litersUsed: curLitersExact,
+        cost: exactCost,
         currency: fuelSettings.currency,
         pricePerLiter: fuelSettings.pricePerLiter,
+        fuelCalibrationFactor: fuelSettings.fuelCalibrationFactor,
+        fuelSource: fuelSourceRef.current,
         driveMode,
       };
       setDriveHistory((list) => {
@@ -850,30 +1013,26 @@ export default function App() {
         return next;
       });
       showToast('Drive saved to Maintenance history');
-    } else {
+    } else if (saveToHistory) {
       showToast('Drive & petrol counters reset');
+    } else {
+      showToast('Journey reset to zero');
     }
+
+    tripIdRef.current = `trip-${Date.now()}`;
     sessionStartRef.current = Date.now();
-    driveSecRef.current = 0;
-    stopSecRef.current = 0;
-    fuelUsedRef.current = 0;
-    setDriveSec(0);
-    setStopSec(0);
-    setFuelUsedL(0);
+    lastMonotonicRef.current = monoNow;
+    driveTimeMsRef.current = 0;
+    stopTimeMsRef.current = 0;
+    tripFuelExactRef.current = 0;
+    setDriveTimeMs(0);
+    setStopTimeMs(0);
+    setTripFuelLitersExact(0);
     clearActiveDrive();
   };
 
-  const handleResetJourneyOnly = () => {
-    sessionStartRef.current = Date.now();
-    driveSecRef.current = 0;
-    stopSecRef.current = 0;
-    fuelUsedRef.current = 0;
-    setDriveSec(0);
-    setStopSec(0);
-    setFuelUsedL(0);
-    clearActiveDrive();
-    showToast('Journey reset to zero');
-  };
+  const handleSaveAndResetDrive = () => performTripReset(true);
+  const handleResetJourneyOnly = () => performTripReset(false);
 
   const handleDeleteHistoryEntry = (id: string) => {
     setDriveHistory((prev) => {
@@ -987,7 +1146,6 @@ export default function App() {
       <LeftMenuRail
         activeTab={activeTab}
         onSelectTab={setActiveTab}
-        onToggleGlow={() => setCarGlow((g) => !g)}
         onTriggerStartSequence={() => void triggerCarStartSequence()}
         onOpenWifi={handleOpenWifi}
         onOpenBluetooth={handleOpenBluetooth}
@@ -1218,7 +1376,7 @@ export default function App() {
                             isMoving ? 'text-[#f0f2f5]' : 'text-white/60'
                           }`}
                         >
-                          {formatSplitTimer(driveSec)}
+                          {formatElapsedMs(driveTimeMs)}
                         </div>
                         <div className="text-[9px] tracking-[0.04em] uppercase text-white/40 whitespace-nowrap mt-0.5">
                           Drive Time
@@ -1235,7 +1393,7 @@ export default function App() {
                             !isMoving ? 'text-[#ffbe76]' : 'text-white/60'
                           }`}
                         >
-                          {formatSplitTimer(stopSec)}
+                          {formatElapsedMs(stopTimeMs)}
                         </div>
                         <div className="text-[9px] tracking-[0.04em] uppercase text-white/40 whitespace-nowrap mt-0.5">
                           Stop Time
@@ -1260,19 +1418,28 @@ export default function App() {
                         fuelLongPressTriggeredRef.current = false;
                         return;
                       }
-                      showToast('Hold to change petrol price & currency');
+                      showToast('Hold to change petrol price & calibration');
                     }}
-                    title="Hold to change price per liter & currency"
+                    title="Hold to change price per liter, mode & calibration"
                     className="col-span-2 lg:col-span-4 dash-stat-pill hover:bg-white/[0.07] active:scale-[0.98] rounded-[20px] sm:rounded-[22px] px-2.5 py-2.5 flex items-stretch min-w-0 text-left transition-all cursor-pointer select-none"
                   >
                     <div className="flex-1 min-w-0 flex items-center justify-center sm:justify-start gap-1.5 pr-2">
                       <Fuel className="w-3.5 h-3.5 text-[#ffad5e]/85 shrink-0" />
                       <div className="min-w-0">
                         <div className="font-display text-[13px] sm:text-[14px] font-medium text-[#f0f2f5] leading-tight tabular-nums whitespace-nowrap">
-                          {fuelUsedL.toFixed(2)} L
+                          {formatHalfUp(tripFuelLitersExact, 2)} L
                         </div>
-                        <div className="text-[9px] tracking-[0.04em] uppercase text-white/40 whitespace-nowrap mt-0.5">
-                          Petrol Used
+                        <div className="text-[9px] tracking-[0.04em] uppercase text-white/40 whitespace-nowrap mt-0.5 flex items-center gap-1">
+                          <span>Petrol</span>
+                          <span
+                            className={
+                              fuelSource === 'obd_pid'
+                                ? 'text-emerald-300/90'
+                                : 'text-[#ffad5e]/80'
+                            }
+                          >
+                            · {fuelSource === 'obd_pid' ? 'ECU' : 'Est.'}
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -1282,7 +1449,7 @@ export default function App() {
                     <div className="flex-1 min-w-0 flex items-center justify-center sm:justify-start pl-2.5">
                       <div className="min-w-0">
                         <div className="font-display text-[13px] sm:text-[14px] font-medium text-[#ffbe76] leading-tight tabular-nums whitespace-nowrap">
-                          {fuelCost.toFixed(2)}
+                          {formatHalfUp(tripCostQarExact, 2)}
                         </div>
                         <div className="text-[9px] tracking-[0.04em] uppercase text-white/40 whitespace-nowrap mt-0.5">
                           {fuelSettings.currency}
@@ -1397,6 +1564,10 @@ export default function App() {
               startupTrackId={prefs.startupTrackId}
               autoPlayOnStart={prefs.autoPlayOnStart}
               isPlaying={isPlaying}
+              currentTime={currentTime}
+              duration={duration}
+              muted={muted}
+              volume={dsp.volume}
               onAddFiles={(files) => void handleImportFiles(files)}
               onSelectTrack={(track) => void handleSelectTrack(track)}
               onSetStartupTrack={(id) => {
@@ -1408,6 +1579,15 @@ export default function App() {
                 setPrefs((p) => ({ ...p, autoPlayOnStart: enabled }))
               }
               onOpenFilePicker={() => fileInputRef.current?.click()}
+              onTogglePlay={() => void handleTogglePlay()}
+              onPrev={() => void handleStepTrack(-1)}
+              onNext={() => void handleStepTrack(1)}
+              onSeek={handleSeek}
+              onToggleMute={() => setMuted((m) => !m)}
+              onVolumeChange={(v) => {
+                setMuted(false);
+                setDsp((prev) => ({ ...prev, volume: v }));
+              }}
             />
           )}
 
@@ -1441,6 +1621,7 @@ export default function App() {
               onAddMp3={() => fileInputRef.current?.click()}
               onLaunchExternalNav={(p) => handleLaunchExternalNav(p)}
               trackCount={tracks.length}
+              onToast={showToast}
             />
           )}
 
@@ -1450,7 +1631,8 @@ export default function App() {
               history={driveHistory}
               activeDriveSec={driveSec}
               activeStopSec={stopSec}
-              activeLiters={fuelUsedL}
+              activeLiters={tripFuelLitersExact}
+              fuelSource={fuelSource}
               driveMode={driveMode}
               onOpenPriceModal={() => setFuelPriceModalOpen(true)}
               onSaveCurrentDrive={handleSaveAndResetDrive}
@@ -1460,8 +1642,8 @@ export default function App() {
           )}
         </main>
 
-        {/* Bottom MP3 bar shown on secondary app screens so Home stays clean like the reference photo */}
-        {activeTab !== 'home' && (
+        {/* Bottom MP3 bar shown on secondary app screens (except Music which has full player controls) */}
+        {activeTab !== 'home' && activeTab !== 'music' && (
           <AudioBottomBar
             currentTrack={currentTrack}
             isPlaying={isPlaying}
@@ -1491,7 +1673,7 @@ export default function App() {
           speedKmh={liveSpeedKmh}
           unit={prefs.unit}
           driveMinutes={driveMinutes}
-          fuelUsedL={fuelUsedL}
+          fuelUsedL={tripFuelLitersExact}
           outsideTempC={outsideTempC}
           driveMode={driveMode}
           reducedFx={prefs.ts7Optimized}
@@ -1500,30 +1682,72 @@ export default function App() {
         />
       )}
 
-      {/* Fuel Price & Currency Dialog (long-press Petrol Used cell or click Fuel Price in report) */}
+      {/* Fuel Price & Calibration Dialog */}
       {fuelPriceModalOpen && (
         <FuelPriceModal
           initialSettings={fuelSettings}
           onSave={(next) => {
             setFuelSettings(next);
-            showToast(`Saved ${next.pricePerLiter.toFixed(2)} ${next.currency}/L`);
+            showToast(
+              `Saved ${formatHalfUp(next.pricePerLiter, 2)} ${next.currency}/L · ${next.fuelCalibrationFactor.toFixed(2)}×`
+            );
           }}
           onClose={() => setFuelPriceModalOpen(false)}
         />
       )}
 
-      {/* Reset Journey Dialog (long-press Drive Time | Stop Time cell) */}
+      {/* Reset Journey Dialog */}
       {resetModalOpen && (
         <ResetJourneyModal
           driveSec={driveSec}
           stopSec={stopSec}
-          fuelUsedL={fuelUsedL}
-          fuelCost={fuelCost}
+          fuelUsedL={tripFuelLitersExact}
+          fuelCost={tripCostQarExact}
           currency={fuelSettings.currency}
           onSaveAndReset={handleSaveAndResetDrive}
           onResetOnly={handleResetJourneyOnly}
           onClose={() => setResetModalOpen(false)}
         />
+      )}
+
+      {/* Optional Debug Telemetry Overlay (enabled inside Fuel Price & Calibration dialog) */}
+      {fuelSettings.debugTelemetryEnabled && debugTelemetry && !bootBanner && (
+        <div
+          aria-label="Debug telemetry readout"
+          className="fixed bottom-3 left-3 z-[8500] rounded-2xl bg-[#0d1118]/92 backdrop-blur-md border border-white/[0.14] px-3.5 py-2.5 text-[10px] font-mono text-white/80 tabular-nums shadow-2xl max-w-[300px] space-y-1 pointer-events-auto"
+        >
+          <div className="flex items-center justify-between gap-4 border-b border-white/[0.08] pb-1">
+            <span className="text-[#7ec5e2] font-semibold">Telemetry Debug</span>
+            <button
+              type="button"
+              onClick={() =>
+                setFuelSettings((prev) => ({ ...prev, debugTelemetryEnabled: false }))
+              }
+              className="text-white/50 hover:text-white cursor-pointer"
+            >
+              Hide
+            </button>
+          </div>
+          <div>dt: {debugTelemetry.dtSeconds.toFixed(3)} s · cal: {debugTelemetry.calibrationFactor.toFixed(2)}×</div>
+          <div>
+            speed: {debugTelemetry.speedKmh.toFixed(1)} km/h ({debugTelemetry.speedSource.toUpperCase()}) ·{' '}
+            {debugTelemetry.isMoving ? 'MOVE' : 'IDLE'}
+          </div>
+          <div>
+            RPM: {debugTelemetry.rpm !== null ? Math.round(debugTelemetry.rpm) : '—'} · MAF:{' '}
+            {debugTelemetry.mafGps !== null ? `${debugTelemetry.mafGps.toFixed(2)} g/s` : '—'}
+          </div>
+          <div>
+            PID 01 5E: {debugTelemetry.pid015eSupported ? 'YES' : 'NO'} · src:{' '}
+            {debugTelemetry.fuelSource} ({debugTelemetry.effectiveRateLph.toFixed(3)} L/h)
+          </div>
+          <div className="text-[#ffbe76]">
+            L exact: {debugTelemetry.tripFuelLitersExact.toFixed(6)}
+          </div>
+          <div className="text-[#6ee7b7]">
+            {fuelSettings.currency} exact: {debugTelemetry.tripCostQarExact.toFixed(6)}
+          </div>
+        </div>
       )}
 
       {/* Ignis Fire & Sparks Boot Screen (plays on app launch and Start replay) */}

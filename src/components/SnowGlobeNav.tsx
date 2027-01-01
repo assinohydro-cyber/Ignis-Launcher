@@ -80,10 +80,10 @@ const PROVIDER_VISUALS: Record<NavProvider, ProviderVisual> = {
   },
 };
 
-const OPENFREEMAP_DARK_STYLE = 'https://tiles.openfreemap.org/styles/dark';
+const OPENFREEMAP_DAY_STYLE = 'https://tiles.openfreemap.org/styles/bright';
 const QATAR_OFFLINE_GEOJSON_URL = './offline-maps/qatar-3d.json';
 const MAP_DIM_STORAGE_KEY = 'ignis-map-dimension-v1';
-const MAP_STYLE_STORAGE_KEY = 'ignis-map-style-v1';
+const MAP_STYLE_STORAGE_KEY = 'ignis-map-style-v2';
 const ROUTE_SOURCE_ID = 'ignis-route-source';
 const ROUTE_HALO_LAYER_ID = 'ignis-route-halo';
 const ROUTE_CORE_LAYER_ID = 'ignis-route-core';
@@ -108,7 +108,15 @@ function buildOfflineQatarStyle(accentHex: string, show3d: boolean): StyleSpecif
       {
         id: 'offline-bg',
         type: 'background',
-        paint: { 'background-color': '#0d1b2b' },
+        paint: { 'background-color': '#f4f6f8' },
+      },
+      {
+        id: 'offline-roads-primary-casing',
+        type: 'line',
+        source: 'qatarOffline',
+        filter: ['all', ['==', ['get', 'k'], 'r'], ['==', ['get', 'c'], 3]],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#cfd8e3', 'line-width': 3.2, 'line-opacity': 0.9 },
       },
       {
         id: 'offline-roads-primary',
@@ -116,7 +124,15 @@ function buildOfflineQatarStyle(accentHex: string, show3d: boolean): StyleSpecif
         source: 'qatarOffline',
         filter: ['all', ['==', ['get', 'k'], 'r'], ['==', ['get', 'c'], 3]],
         layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': '#2b4764', 'line-width': 1.8, 'line-opacity': 0.88 },
+        paint: { 'line-color': '#ffffff', 'line-width': 1.9, 'line-opacity': 1 },
+      },
+      {
+        id: 'offline-roads-trunk-casing',
+        type: 'line',
+        source: 'qatarOffline',
+        filter: ['all', ['==', ['get', 'k'], 'r'], ['==', ['get', 'c'], 2]],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#d9b56c', 'line-width': 4.4, 'line-opacity': 0.9 },
       },
       {
         id: 'offline-roads-trunk',
@@ -124,7 +140,15 @@ function buildOfflineQatarStyle(accentHex: string, show3d: boolean): StyleSpecif
         source: 'qatarOffline',
         filter: ['all', ['==', ['get', 'k'], 'r'], ['==', ['get', 'c'], 2]],
         layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': '#3f6991', 'line-width': 2.8, 'line-opacity': 0.95 },
+        paint: { 'line-color': '#fde6a6', 'line-width': 3.0, 'line-opacity': 1 },
+      },
+      {
+        id: 'offline-roads-motorway-casing',
+        type: 'line',
+        source: 'qatarOffline',
+        filter: ['all', ['==', ['get', 'k'], 'r'], ['==', ['get', 'c'], 1]],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#cf9b3a', 'line-width': 5.4, 'line-opacity': 0.95 },
       },
       {
         id: 'offline-roads-motorway',
@@ -132,7 +156,7 @@ function buildOfflineQatarStyle(accentHex: string, show3d: boolean): StyleSpecif
         source: 'qatarOffline',
         filter: ['all', ['==', ['get', 'k'], 'r'], ['==', ['get', 'c'], 1]],
         layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': '#629cc9', 'line-width': 3.6, 'line-opacity': 1 },
+        paint: { 'line-color': '#ffd26f', 'line-width': 3.8, 'line-opacity': 1 },
       },
       {
         id: OFFLINE_BUILDINGS_LAYER_ID,
@@ -146,17 +170,17 @@ function buildOfflineQatarStyle(accentHex: string, show3d: boolean): StyleSpecif
             ['linear'],
             ['coalesce', ['get', 'h'], 18],
             0,
-            '#1d3249',
+            '#e4e9f0',
             35,
-            '#2e5175',
+            '#cfd8e4',
             90,
-            '#4277a6',
+            '#b0c2d8',
             180,
             accentHex,
           ],
           'fill-extrusion-height': ['coalesce', ['get', 'h'], 18],
           'fill-extrusion-base': 0,
-          'fill-extrusion-opacity': 0.92,
+          'fill-extrusion-opacity': 0.94,
         },
       },
     ],
@@ -232,14 +256,14 @@ function readStoredDimension(): '3d' | '2d' {
   return '3d';
 }
 
-function readStoredStyle(): 'dark' | 'satellite' {
+function readStoredStyle(): 'day' | 'satellite' {
   try {
     const val = window.localStorage.getItem(MAP_STYLE_STORAGE_KEY);
-    if (val === 'satellite' || val === 'dark') return val;
+    if (val === 'satellite' || val === 'day') return val;
   } catch {
     // Ignore
   }
-  return 'dark';
+  return 'day';
 }
 
 function buildCarElement(heading: number, routeHex: string, glowHex: string): HTMLDivElement {
@@ -252,10 +276,10 @@ function buildCarElement(heading: number, routeHex: string, glowHex: string): HT
   el.style.pointerEvents = 'none';
   el.innerHTML = `<div style="width:36px;height:36px;display:flex;align-items:center;justify-content:center;transform:rotate(${Math.round(
     heading
-  )}deg);filter:drop-shadow(0 0 9px ${glowHex});transition:transform 260ms ease;">
+  )}deg);filter:drop-shadow(0 2px 6px rgba(15,23,42,0.38));transition:transform 260ms ease;">
     <svg viewBox="0 0 36 36" width="34" height="34" xmlns="http://www.w3.org/2000/svg">
-      <circle cx="18" cy="18" r="14" fill="rgba(10,20,34,0.88)" stroke="${routeHex}" stroke-width="2.4" />
-      <path d="M18 6 L25.5 25 L18 20.8 L10.5 25 Z" fill="#f0fbff" stroke="${routeHex}" stroke-width="1.2" stroke-linejoin="round" />
+      <circle cx="18" cy="18" r="14" fill="#ffffff" stroke="#0284c7" stroke-width="2.6" />
+      <path d="M18 6 L25 25 L18 20.6 L11 25 Z" fill="#0284c7" stroke="${routeHex}" stroke-width="0.6" stroke-linejoin="round" />
     </svg>
   </div>`;
   return el;
@@ -300,39 +324,23 @@ function findLabelLayerId(map: maplibregl.Map): string | undefined {
   return undefined;
 }
 
-function tintDarkCockpitStyle(map: maplibregl.Map, accentHex: string) {
+function tintDayCockpitStyle(map: maplibregl.Map) {
   const layers = map.getStyle()?.layers;
   if (!layers) return;
 
   for (const layer of layers) {
     try {
       if (layer.id === 'background' && layer.type === 'background') {
-        map.setPaintProperty(layer.id, 'background-color', '#101b29');
+        map.setPaintProperty(layer.id, 'background-color', '#f4f6f9');
       } else if (
         layer.type === 'fill' &&
         ((layer as { 'source-layer'?: string })['source-layer'] === 'water' ||
           layer.id.includes('water'))
       ) {
-        map.setPaintProperty(layer.id, 'fill-color', '#0c2d4a');
-      } else if (
-        layer.type === 'line' &&
-        (layer.id.includes('highway_motorway') ||
-          layer.id.includes('highway_major') ||
-          layer.id.includes('road_major') ||
-          layer.id.includes('highway_trunk') ||
-          layer.id.includes('highway_primary')) &&
-        !layer.id.includes('casing')
-      ) {
-        map.setPaintProperty(layer.id, 'line-color', '#476e94');
-      } else if (
-        layer.type === 'line' &&
-        (layer.id.includes('highway_minor') || layer.id.includes('road_minor')) &&
-        !layer.id.includes('casing')
-      ) {
-        map.setPaintProperty(layer.id, 'line-color', '#29425c');
+        map.setPaintProperty(layer.id, 'fill-color', '#a8d4f8');
       } else if (layer.id === 'building' && layer.type === 'fill') {
-        map.setPaintProperty(layer.id, 'fill-color', '#1b2d42');
-        map.setPaintProperty(layer.id, 'fill-outline-color', `${accentHex}55`);
+        map.setPaintProperty(layer.id, 'fill-color', '#e3e8ef');
+        map.setPaintProperty(layer.id, 'fill-outline-color', '#cbd5e1');
       }
     } catch {
       // Skip unsupported properties
@@ -371,11 +379,11 @@ function apply3DBuildingsLayer(map: maplibregl.Map, show3d: boolean, accentHex: 
             ['linear'],
             ['coalesce', ['get', 'render_height'], 14],
             0,
-            '#1d3249',
+            '#e7ecf2',
             30,
-            '#2e5175',
+            '#d2dce8',
             85,
-            '#4277a6',
+            '#b7c9dd',
             180,
             accentHex,
           ],
@@ -397,7 +405,7 @@ function apply3DBuildingsLayer(map: maplibregl.Map, show3d: boolean, accentHex: 
             13.6,
             ['coalesce', ['get', 'render_min_height'], 0],
           ],
-          'fill-extrusion-opacity': 0.9,
+          'fill-extrusion-opacity': 0.92,
         },
       },
       beforeId
@@ -549,7 +557,7 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
   });
 
   const [domePage, setDomePage] = useState<'map' | 'speed'>('map');
-  const [mapStyle, setMapStyle] = useState<'dark' | 'satellite'>(() => readStoredStyle());
+  const [mapStyle, setMapStyle] = useState<'day' | 'satellite'>(() => readStoredStyle());
   const [mapDimension, setMapDimension] = useState<'3d' | '2d'>(() => readStoredDimension());
   const [usingOfflineBase, setUsingOfflineBase] = useState<boolean>(
     () => typeof navigator !== 'undefined' && navigator.onLine === false
@@ -715,7 +723,7 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
       setUsingOfflineBase(false);
       styleLoadedRef.current = false;
       map.setStyle(
-        mapStyleRef.current === 'satellite' ? SATELLITE_HYBRID_STYLE : OPENFREEMAP_DARK_STYLE
+        mapStyleRef.current === 'satellite' ? SATELLITE_HYBRID_STYLE : OPENFREEMAP_DAY_STYLE
       );
     };
 
@@ -748,7 +756,7 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
         ? buildOfflineQatarStyle(visualRef.current.routeHex, is3d)
         : mapStyleRef.current === 'satellite'
         ? SATELLITE_HYBRID_STYLE
-        : OPENFREEMAP_DARK_STYLE;
+        : OPENFREEMAP_DAY_STYLE;
 
       map = new maplibregl.Map({
         container: host,
@@ -790,8 +798,8 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
 
     map.on('style.load', () => {
       styleLoadedRef.current = true;
-      if (!offlineFallbackActiveRef.current && mapStyleRef.current === 'dark') {
-        tintDarkCockpitStyle(map, visualRef.current.routeHex);
+      if (!offlineFallbackActiveRef.current && mapStyleRef.current === 'day') {
+        tintDayCockpitStyle(map);
         apply3DBuildingsLayer(map, mapDimRef.current === '3d', visualRef.current.routeHex);
       } else if (offlineFallbackActiveRef.current) {
         apply3DBuildingsLayer(map, mapDimRef.current === '3d', visualRef.current.routeHex);
@@ -868,14 +876,14 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
     if (!map || prevStyleRef.current === mapStyle) return;
     prevStyleRef.current = mapStyle;
     styleLoadedRef.current = false;
-    if (mapStyle === 'dark' && offlineFallbackActiveRef.current) {
+    if (mapStyle === 'day' && offlineFallbackActiveRef.current) {
       map.setStyle(buildOfflineQatarStyle(visualRef.current.routeHex, mapDimRef.current === '3d'));
       return;
     }
     offlineFallbackActiveRef.current = false;
     setUsingOfflineBase(false);
     map.setStyle(
-      mapStyle === 'satellite' ? SATELLITE_HYBRID_STYLE : OPENFREEMAP_DARK_STYLE
+      mapStyle === 'satellite' ? SATELLITE_HYBRID_STYLE : OPENFREEMAP_DAY_STYLE
     );
   }, [mapStyle]);
 
@@ -885,7 +893,7 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
     if (!map) return;
     const is3d = mapDimension === '3d';
 
-    if (styleLoadedRef.current && (mapStyle === 'dark' || offlineFallbackActiveRef.current)) {
+    if (styleLoadedRef.current && (mapStyle === 'day' || offlineFallbackActiveRef.current)) {
       apply3DBuildingsLayer(map, is3d, visual.routeHex);
     }
 
@@ -931,11 +939,11 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
           ['linear'],
           ['coalesce', ['get', bLayer === OFFLINE_BUILDINGS_LAYER_ID ? 'h' : 'render_height'], 14],
           0,
-          '#1d3249',
+          '#e7ecf2',
           30,
-          '#2e5175',
+          '#d2dce8',
           85,
-          '#4277a6',
+          '#b7c9dd',
           180,
           visual.routeHex,
         ]);
@@ -1166,9 +1174,9 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
 
         {/* Illuminated LED compass / fiery rim inside bezel */}
         <div
-          className="relative isolate w-full h-full rounded-full overflow-hidden bg-[#0b121a] transition-shadow duration-300"
+          className="relative isolate w-full h-full rounded-full overflow-hidden bg-[#f4f6f9] transition-shadow duration-300"
           style={{
-            boxShadow: `0 0 0 2px ${rimColor}cc, 0 0 14px ${rimColor}66, inset 0 0 18px rgba(0,0,0,0.65)`,
+            boxShadow: `0 0 0 2px ${rimColor}cc, 0 0 14px ${rimColor}55, inset 0 0 14px rgba(15,23,42,0.16)`,
           }}
         >
           {/* Live 3D Navigation Map (kept mounted for instant switching) */}
@@ -1178,18 +1186,18 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
             }`}
           >
             {webglError ? (
-              <div className="w-full h-full flex flex-col items-center justify-center gap-2 px-6 text-center bg-[#0b121a]">
-                <Compass className="w-8 h-8 text-[#5ce0ff]/80" />
-                <div className="text-[12px] font-medium text-white/85">
+              <div className="w-full h-full flex flex-col items-center justify-center gap-2 px-6 text-center bg-[#eef2f6]">
+                <Compass className="w-8 h-8 text-[#0284c7]" />
+                <div className="text-[12px] font-medium text-slate-900">
                   3D Map unavailable
                 </div>
-                <div className="text-[10px] text-white/50">
+                <div className="text-[10px] text-slate-600">
                   Open Magic Earth or OsmAnd for offline turn-by-turn navigation
                 </div>
                 <button
                   type="button"
                   onClick={() => onLaunchExternalNav('magic-earth')}
-                  className="mt-1 px-3 py-1.5 rounded-full bg-[#4ade80] text-[#05110a] text-[11px] font-semibold cursor-pointer"
+                  className="mt-1 px-3 py-1.5 rounded-full bg-[#16a34a] text-white text-[11px] font-semibold cursor-pointer"
                 >
                   Open Magic Earth
                 </button>
@@ -1197,19 +1205,19 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
             ) : (
               <div
                 ref={mapHostRef}
-                className="relative w-full h-full z-0 bg-[#0d1b2b]"
+                className="relative w-full h-full z-0 bg-[#f4f6f9]"
                 aria-label={`Interactive ${mapDimension.toUpperCase()} ${mapStyle} navigation map`}
               />
             )}
 
-            {/* Subtle 3D horizon glow near the top of the dome in 3D mode */}
-            {mapDimension === '3d' && !webglError && (
+            {/* Subtle morning sky horizon mist near top of dome in 3D mode */}
+            {mapDimension === '3d' && !webglError && mapStyle === 'day' && (
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 top-0 h-[32%] z-[420]"
+                className="pointer-events-none absolute inset-x-0 top-0 h-[28%] z-[420]"
                 style={{
                   background:
-                    'linear-gradient(180deg, rgba(16, 48, 84, 0.58) 0%, rgba(16, 48, 84, 0.16) 55%, transparent 100%)',
+                    'linear-gradient(180deg, rgba(214, 234, 255, 0.7) 0%, rgba(235, 245, 255, 0.22) 58%, transparent 100%)',
                 }}
               />
             )}
@@ -1232,14 +1240,19 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
             </div>
           )}
 
-          {/* Subtle optical glass dome specular shell */}
+          {/* Subtle bright optical glass dome specular shell */}
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 rounded-full z-[450]"
             style={{
               background:
-                'radial-gradient(ellipse 68% 42% at 36% 14%, rgba(255,255,255,0.2) 0%, rgba(210,242,255,0.04) 44%, transparent 72%), radial-gradient(circle at 50% 50%, transparent 60%, rgba(6, 18, 30, 0.34) 86%, rgba(82, 214, 255, 0.2) 100%)',
-              boxShadow: `inset 0 6px 18px rgba(255,255,255,0.18), inset 0 -16px 32px rgba(2,10,20,0.46), inset 0 0 0 1px rgba(190,238,255,0.3)`,
+                domePage === 'speed' && embedded
+                  ? 'radial-gradient(ellipse 68% 42% at 36% 14%, rgba(255,255,255,0.2) 0%, transparent 72%), radial-gradient(circle at 50% 50%, transparent 60%, rgba(6, 18, 30, 0.34) 86%, rgba(255, 142, 43, 0.22) 100%)'
+                  : 'radial-gradient(ellipse 70% 42% at 36% 14%, rgba(255,255,255,0.38) 0%, rgba(255,255,255,0.06) 46%, transparent 72%), radial-gradient(circle at 50% 50%, transparent 68%, rgba(15, 23, 42, 0.12) 90%, rgba(56, 189, 248, 0.22) 100%)',
+              boxShadow:
+                domePage === 'speed' && embedded
+                  ? 'inset 0 6px 18px rgba(255,255,255,0.18), inset 0 -16px 32px rgba(2,10,20,0.46), inset 0 0 0 1px rgba(255,190,130,0.3)'
+                  : 'inset 0 4px 12px rgba(255,255,255,0.45), inset 0 -10px 20px rgba(15,23,42,0.12), inset 0 0 0 1px rgba(255,255,255,0.55)',
             }}
           />
 
@@ -1424,9 +1437,9 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setMapStyle((s) => (s === 'dark' ? 'satellite' : 'dark'))}
-                  title={mapStyle === 'dark' ? 'Switch to satellite imagery' : 'Switch to dark 3D vector map'}
-                  aria-label="Toggle dark 3D or satellite map"
+                  onClick={() => setMapStyle((s) => (s === 'day' ? 'satellite' : 'day'))}
+                  title={mapStyle === 'day' ? 'Switch to satellite imagery' : 'Switch to bright morning 3D map'}
+                  aria-label="Toggle day 3D or satellite map"
                   className="min-h-[28px] min-w-[28px] rounded-full hover:bg-white/[0.09] text-white/55 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
                 >
                   <Layers className="w-3.5 h-3.5" />
@@ -1495,11 +1508,11 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
 
           <button
             type="button"
-            onClick={() => setMapStyle((s) => (s === 'dark' ? 'satellite' : 'dark'))}
+            onClick={() => setMapStyle((s) => (s === 'day' ? 'satellite' : 'day'))}
             className="min-h-[40px] px-3 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] active:scale-[0.98] text-xs font-medium text-[#f4f7fb] flex items-center justify-center gap-1.5 transition-all whitespace-nowrap cursor-pointer"
           >
             <Layers className="w-3.5 h-3.5 shrink-0" />
-            <span>{mapStyle === 'dark' ? 'Satellite' : 'Dark 3D'}</span>
+            <span>{mapStyle === 'day' ? 'Satellite' : 'Day 3D'}</span>
           </button>
 
           {isNavigating && activeRoute && !navStarted ? (

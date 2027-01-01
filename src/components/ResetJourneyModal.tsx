@@ -1,6 +1,6 @@
 import React from 'react';
 import { RotateCcw, X } from 'lucide-react';
-import { formatSplitTimer } from '../utils/fuelStore';
+import { formatHalfUp, formatSplitTimer } from '../utils/fuelStore';
 
 interface ResetJourneyModalProps {
   driveSec: number;
@@ -81,7 +81,7 @@ export const ResetJourneyModal: React.FC<ResetJourneyModalProps> = ({
           </div>
           <div className="pt-1 border-t border-white/[0.06]">
             <div className="text-[13px] font-mono tabular-nums text-[#f0f2f5] font-medium">
-              {fuelUsedL.toFixed(2)} L
+              {formatHalfUp(fuelUsedL, 2)} L
             </div>
             <div className="text-[9px] uppercase tracking-[0.06em] text-white/40 mt-0.5">
               Petrol Used
@@ -89,7 +89,7 @@ export const ResetJourneyModal: React.FC<ResetJourneyModalProps> = ({
           </div>
           <div className="pt-1 border-t border-white/[0.06]">
             <div className="text-[13px] font-mono tabular-nums text-[#ffbe76] font-medium">
-              {fuelCost.toFixed(2)} {currency}
+              {formatHalfUp(fuelCost, 2)} {currency}
             </div>
             <div className="text-[9px] uppercase tracking-[0.06em] text-white/40 mt-0.5">
               Amount

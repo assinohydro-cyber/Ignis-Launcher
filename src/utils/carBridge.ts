@@ -11,11 +11,19 @@ export interface ConnectivityStatus {
   bluetoothConnected: boolean;
 }
 
+export interface InstalledSystemApp {
+  packageName: string;
+  label: string;
+  iconBase64?: string;
+  isSystem?: boolean;
+}
+
 export interface IgnisNativeBridgeApi {
   onRouteChanged?: (label: string, distanceKm: number, etaMin: number) => void;
   onNavigationStopped?: () => void;
   onGlobeTapped?: () => void;
   getDeviceInfo?: () => string;
+  getInstalledApps?: () => string;
   launchApp?: (packageName: string) => boolean;
   launchAppInBounds?: (
     packageName: string,
@@ -28,6 +36,9 @@ export interface IgnisNativeBridgeApi {
   openBluetoothSettings?: () => void;
   getConnectivityStatus?: () => string;
   getCarTelemetry?: () => string;
+  getMonotonicElapsedMs?: () => number;
+  saveFuelSettingsJson?: (json: string) => void;
+  saveActiveTripJson?: (json: string) => void;
   openExternalNav?: (url: string) => void;
   checkForUpdatesNow?: () => void;
 }
@@ -39,12 +50,22 @@ export interface MiniScreenBounds {
   bottomRatio: number;
 }
 
+export interface VehicleTelemetryPayload {
+  tempC?: number | null;
+  fuelRateLph?: number | null;
+  pid015eSupported?: boolean;
+  speedKmh?: number | null;
+  obdSpeedKmh?: number | null;
+  rpm?: number | null;
+  mafGps?: number | null;
+  stftPct?: number | null;
+  ltftPct?: number | null;
+  ignitionOn?: boolean;
+  monotonicMs?: number | null;
+}
+
 interface IgnisCarBridgeGlobal {
-  updateVehicle: (payload: {
-    tempC?: number | null;
-    fuelRateLph?: number | null;
-    speedKmh?: number | null;
-  }) => void;
+  updateVehicle: (payload: VehicleTelemetryPayload) => void;
   updateConnectivity: (payload: Partial<ConnectivityStatus>) => void;
 }
 
@@ -63,6 +84,45 @@ export const OSMAND_PACKAGES = ['net.osmand.plus', 'net.osmand'];
 export function getNativeBridge(): IgnisNativeBridgeApi | null {
   if (typeof window === 'undefined') return null;
   return window.IgnisNativeBridge ?? null;
+}
+
+export function fetchInstalledSystemApps(): {
+  apps: InstalledSystemApp[];
+  nativeAvailable: boolean;
+} {
+  const bridge = getNativeBridge();
+  if (!bridge?.getInstalledApps) {
+    return { apps: [], nativeAvailable: false };
+  }
+  try {
+    const raw = bridge.getInstalledApps();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return { apps: [], nativeAvailable: true };
+    const clean: InstalledSystemApp[] = parsed
+      .filter((item) => item && typeof item.packageName === 'string' && typeof item.label === 'string')
+      .map((item) => ({
+        packageName: item.packageName as string,
+        label: item.label as string,
+        iconBase64: typeof item.iconBase64 === 'string' ? item.iconBase64 : undefined,
+        isSystem: Boolean(item.isSystem),
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+    return { apps: clean, nativeAvailable: true };
+  } catch {
+    return { apps: [], nativeAvailable: true };
+  }
+}
+
+export function launchInstalledApp(packageName: string): boolean {
+  const bridge = getNativeBridge();
+  if (bridge?.launchApp) {
+    try {
+      return Boolean(bridge.launchApp(packageName));
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export function readConnectivityStatus(): ConnectivityStatus {

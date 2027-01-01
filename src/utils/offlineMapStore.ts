@@ -274,10 +274,10 @@ export async function downloadCountryOfflinePack(
     throw new Error('Download cancelled');
   }
 
-  // Also ensure the OpenFreeMap dark style JSON & TileJSON are cached for offline boot
+  // Also ensure the OpenFreeMap bright morning style JSON & TileJSON are cached for offline boot
   try {
-    const styleRes = await fetch('https://tiles.openfreemap.org/styles/dark');
-    if (styleRes.ok) await cache.put('https://tiles.openfreemap.org/styles/dark', styleRes);
+    const styleRes = await fetch('https://tiles.openfreemap.org/styles/bright');
+    if (styleRes.ok) await cache.put('https://tiles.openfreemap.org/styles/bright', styleRes);
     const tjRes = await fetch('https://tiles.openfreemap.org/planet');
     if (tjRes.ok) await cache.put('https://tiles.openfreemap.org/planet', tjRes);
   } catch {

@@ -12,10 +12,12 @@ import {
 } from 'lucide-react';
 import {
   DriveHistoryEntry,
+  FuelDataSource,
   FuelSettings,
   ReportPeriod,
   aggregateFuelReport,
   exportDriveHistoryCsv,
+  formatHalfUp,
   formatMinutesReadable,
   formatMoney,
   formatSplitTimer,
@@ -27,6 +29,7 @@ interface MaintenanceViewProps {
   activeDriveSec: number;
   activeStopSec: number;
   activeLiters: number;
+  fuelSource?: FuelDataSource;
   driveMode: 'SPORT' | 'NORMAL' | 'ECO';
   onOpenPriceModal: () => void;
   onSaveCurrentDrive: () => void;
@@ -40,6 +43,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
   activeDriveSec,
   activeStopSec,
   activeLiters,
+  fuelSource = 'estimated',
   driveMode,
   onOpenPriceModal,
   onSaveCurrentDrive,
@@ -84,6 +88,14 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
   }, [buckets, metric]);
 
   const activeCost = activeLiters * fuelSettings.pricePerLiter;
+  const sourceLabel =
+    fuelSource === 'obd_pid'
+      ? 'ECU PID 01 5E'
+      : fuelSource === 'maf_trim'
+      ? 'MAF + Trim'
+      : fuelSource === 'idle_floor'
+      ? 'Idle floor (Est.)'
+      : 'Estimated';
   const focusedBucket =
     (hoveredKey ? buckets.find((b) => b.key === hoveredKey) : null) ||
     [...buckets].reverse().find((b) => b.drives > 0) ||
@@ -95,7 +107,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
       return;
     }
     exportDriveHistoryCsv(history);
-    onToast?.('Fuel history exported as CSV');
+    onToast?.(`Exported (${sourceLabel} · ${formatHalfUp(activeLiters, 2)} L active)`);
   };
 
   if (section === 'hub') {
@@ -127,7 +139,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
             >
               <Settings2 className="w-3.5 h-3.5 text-[#ffad5e]" />
               <span>
-                {fuelSettings.pricePerLiter.toFixed(2)} {fuelSettings.currency}/L
+                {formatHalfUp(fuelSettings.pricePerLiter, 2)} {fuelSettings.currency}/L
               </span>
             </button>
           </div>
@@ -203,7 +215,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
             >
               <Fuel className="w-3.5 h-3.5 text-[#ffad5e]" />
               <span>
-                {fuelSettings.pricePerLiter.toFixed(2)} {fuelSettings.currency}/L
+                {formatHalfUp(fuelSettings.pricePerLiter, 2)} {fuelSettings.currency}/L
               </span>
             </button>
 
@@ -233,12 +245,19 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
             </div>
             <div className="flex items-center gap-1.5 text-white/70 font-mono tabular-nums">
               <Fuel className="w-3.5 h-3.5 text-[#ffad5e]" />
-              <span>{activeLiters.toFixed(2)} L</span>
+              <span>{formatHalfUp(activeLiters, 2)} L</span>
               <span className="text-white/25">·</span>
               <span className="text-[#f0f2f5]">
                 {formatMoney(activeCost, fuelSettings.currency)}
               </span>
             </div>
+            <span
+              className={`font-mono text-[11px] ${
+                fuelSource === 'obd_pid' ? 'text-emerald-300/90' : 'text-[#ffad5e]/85'
+              }`}
+            >
+              {sourceLabel} · {fuelSettings.fuelCalibrationFactor.toFixed(2)}×
+            </span>
             <span className="text-white/40 font-mono text-[11px]">{driveMode}</span>
           </div>
 
@@ -305,7 +324,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
           <div className="rounded-[20px] bg-white/[0.035] border border-white/[0.07] px-4 py-3.5 flex flex-col gap-1">
             <span className="text-[11px] text-white/45">Total Spent</span>
             <span className="font-display text-[22px] font-semibold text-[#ffbe76] tabular-nums leading-tight">
-              {totals.cost.toFixed(2)}{' '}
+              {formatHalfUp(totals.cost, 2)}{' '}
               <span className="text-[12px] font-normal text-white/55">
                 {fuelSettings.currency}
               </span>
@@ -315,7 +334,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
           <div className="rounded-[20px] bg-white/[0.035] border border-white/[0.07] px-4 py-3.5 flex flex-col gap-1">
             <span className="text-[11px] text-white/45">Petrol Consumed</span>
             <span className="font-display text-[22px] font-semibold text-[#f0f2f5] tabular-nums leading-tight">
-              {totals.liters.toFixed(2)}{' '}
+              {formatHalfUp(totals.liters, 2)}{' '}
               <span className="text-[12px] font-normal text-white/55">L</span>
             </span>
           </div>

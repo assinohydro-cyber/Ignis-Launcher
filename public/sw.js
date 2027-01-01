@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ignis-launcher-v1.0.17';
+const CACHE_NAME = 'ignis-launcher-v1.0.19';
 const OFFLINE_MAP_CACHE = 'ignis-offline-maps-v1';
 const BYPASS_PATHS = ['/version.json', '/api/'];
 

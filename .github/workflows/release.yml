@@ -335,6 +335,7 @@ jobs:
               <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
               <uses-permission android:name="android.permission.WAKE_LOCK" />
               <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
               <queries>
                   <package android:name="com.google.android.apps.youtube.kids" />
@@ -678,6 +679,9 @@ jobs:
           import android.annotation.SuppressLint
           import android.content.Context
           import android.content.Intent
+          import android.content.pm.ApplicationInfo
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
           import android.graphics.Color
           import android.media.AudioAttributes
           import android.media.AudioManager
@@ -686,19 +690,23 @@ jobs:
           import android.os.Build
           import android.os.Bundle
           import android.os.Environment
+          import android.os.SystemClock
+          import android.util.Base64
           import android.view.View
           import android.view.WindowManager
           import android.webkit.*
           import androidx.appcompat.app.AppCompatActivity
           import androidx.core.app.ActivityCompat
           import androidx.webkit.WebViewAssetLoader
+          import org.json.JSONArray
           import org.json.JSONObject
+          import java.io.ByteArrayOutputStream
           import java.io.File
 
           class MainActivity : AppCompatActivity() {
               private lateinit var webView: WebView
               private var startupPlayer: MediaPlayer? = null
-              private val bgColor = Color.parseColor("#101114")
+              private val bgColor = Color.parseColor("#000000")
               private var canbusTempReceiver: android.content.BroadcastReceiver? = null
               private var lastOutsideTempC: Double? = null
 
@@ -739,6 +747,78 @@ jobs:
                           put("abi", Build.SUPPORTED_ABIS.firstOrNull() ?: "armeabi-v7a")
                           put("version", "${VER}")
                       }.toString()
+                  }
+
+                  @JavascriptInterface
+                  fun getMonotonicElapsedMs(): Double {
+                      return SystemClock.elapsedRealtime().toDouble()
+                  }
+
+                  @JavascriptInterface
+                  fun saveFuelSettingsJson(json: String) {
+                      try {
+                          getSharedPreferences("ignis_telemetry_prefs", Context.MODE_PRIVATE)
+                              .edit()
+                              .putString("fuel_settings_json", json)
+                              .apply()
+                      } catch (_: Exception) {}
+                  }
+
+                  @JavascriptInterface
+                  fun saveActiveTripJson(json: String) {
+                      try {
+                          getSharedPreferences("ignis_telemetry_prefs", Context.MODE_PRIVATE)
+                              .edit()
+                              .putString("active_trip_json", json)
+                              .apply()
+                      } catch (_: Exception) {}
+                  }
+
+                  @JavascriptInterface
+                  fun getInstalledApps(): String {
+                      val list = JSONArray()
+                      try {
+                          val pm = packageManager
+                          val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+                              addCategory(Intent.CATEGORY_LAUNCHER)
+                          }
+                          val resolved = pm.queryIntentActivities(mainIntent, 0)
+                          val seen = HashSet<String>()
+                          for (ri in resolved) {
+                              val pkg = ri.activityInfo?.packageName ?: continue
+                              if (pkg == packageName || !seen.add(pkg)) continue
+                              val label = try {
+                                  ri.loadLabel(pm).toString()
+                              } catch (_: Exception) {
+                                  pkg
+                              }
+                              val isSystem = try {
+                                  (ri.activityInfo.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                              } catch (_: Exception) {
+                                  false
+                              }
+                              var iconBase64 = ""
+                              try {
+                                  val drawable = ri.loadIcon(pm)
+                                  val size = 72
+                                  val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                                  val canvas = Canvas(bmp)
+                                  drawable.setBounds(0, 0, size, size)
+                                  drawable.draw(canvas)
+                                  val baos = ByteArrayOutputStream()
+                                  bmp.compress(Bitmap.CompressFormat.PNG, 82, baos)
+                                  iconBase64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                                  bmp.recycle()
+                              } catch (_: Exception) {}
+                              list.put(JSONObject().apply {
+                                  put("packageName", pkg)
+                                  put("label", label)
+                                  put("isSystem", isSystem)
+                                  if (iconBase64.isNotEmpty()) put("iconBase64", iconBase64)
+                              })
+                          }
+                      } catch (_: Exception) {}
+                      return list.toString()
                   }
 
                   @JavascriptInterface
