@@ -1294,7 +1294,7 @@ export default function App() {
 
                 {/* Middle: Seamless White Toyota Camry photo on matte charcoal horizon */}
                 <div className="relative w-full lg:flex-1 flex items-center justify-center min-h-[180px] lg:max-h-[430px] px-1 lg:px-2">
-                  {/* Soft ambient overhead key light fading into charcoal */}
+                  {/* Ultra-subtle black vignette preserving the Camry's natural showroom reflection */}
                   <div
                     aria-hidden="true"
                     className={`pointer-events-none absolute inset-x-[8%] top-[10%] bottom-[16%] rounded-full transition-opacity duration-500 ${
@@ -1302,7 +1302,7 @@ export default function App() {
                     }`}
                     style={{
                       background:
-                        'radial-gradient(ellipse at 50% 52%, rgba(220,226,235,0.08) 0%, rgba(160,170,185,0.02) 48%, transparent 74%)',
+                        'radial-gradient(ellipse at 50% 52%, rgba(220,226,235,0.03) 0%, transparent 66%)',
                     }}
                   />
 

@@ -1,8 +1,8 @@
 {
-  "version": "1.0.22",
-  "build": 122,
+  "version": "1.0.23",
+  "build": 123,
   "channel": "stable",
   "releaseDate": "2027-01-01",
-  "releaseNotes": "Added instant live destination search suggestions in Navigation with zero-latency offline Qatar landmarks, malls, districts, and 100+ named streets plus live OpenStreetMap Photon/Nominatim autocomplete when online. Tapping any suggestion immediately selects it and starts navigation on the 3D globe.",
+  "releaseNotes": "Changed the outermost launcher background from lifted gray to deep seamless obsidian black matching the Camry showroom photo edges so the rectangular box around the car disappears completely while keeping the globe, apps, and buttons unchanged.",
   "githubRepo": ""
 }
