@@ -4,13 +4,15 @@ import type { StyleSpecification } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import {
   Box,
+  ChevronLeft,
+  ChevronRight,
   Compass,
   ExternalLink,
   Flame,
   Layers,
   LocateFixed,
-  Maximize2,
   Navigation,
+  Search,
   Square,
 } from 'lucide-react';
 import {
@@ -99,9 +101,11 @@ const BUILDINGS_LAYER_ID = 'ignis-3d-buildings';
 const OFFLINE_BUILDINGS_LAYER_ID = 'ignis-offline-qatar-buildings';
 
 const DEFAULT_3D_IDLE_CENTER = {
-  lat: 25.3186,
-  lng: 51.5295,
+  lat: 25.31806,
+  lng: 51.53051,
 };
+const DEFAULT_3D_IDLE_BEARING = 226.7;
+const CHASE_CAMERA_PADDING = { top: 82, bottom: 26, left: 0, right: 0 };
 
 function buildOfflineQatarStyle(
   accentHex: string,
@@ -194,7 +198,7 @@ function buildOfflineQatarStyle(
           ],
           'fill-extrusion-height': ['coalesce', ['get', 'h'], 18],
           'fill-extrusion-base': 0,
-          'fill-extrusion-opacity': 0.96,
+          'fill-extrusion-opacity': 0.72,
         },
       },
     ],
@@ -362,7 +366,7 @@ function tintDayCockpitStyle(map: maplibregl.Map) {
   for (const layer of layers) {
     try {
       if (layer.id === 'background' && layer.type === 'background') {
-        map.setPaintProperty(layer.id, 'background-color', '#f4f6f9');
+        map.setPaintProperty(layer.id, 'background-color', '#e4ebf2');
       } else if (
         layer.type === 'fill' &&
         ((layer as { 'source-layer'?: string })['source-layer'] === 'water' ||
@@ -372,6 +376,22 @@ function tintDayCockpitStyle(map: maplibregl.Map) {
       } else if (layer.id === 'building' && layer.type === 'fill') {
         map.setPaintProperty(layer.id, 'fill-color', '#e3e8ef');
         map.setPaintProperty(layer.id, 'fill-outline-color', '#cbd5e1');
+      } else if (
+        layer.type === 'line' &&
+        (layer as { 'source-layer'?: string })['source-layer'] === 'transportation'
+      ) {
+        if (layer.id.includes('casing')) {
+          map.setPaintProperty(layer.id, 'line-color', '#8fa3b8');
+        } else if (
+          layer.id.includes('primary') ||
+          layer.id.includes('secondary') ||
+          layer.id.includes('tertiary') ||
+          layer.id.includes('street') ||
+          layer.id.includes('residential') ||
+          layer.id.includes('minor')
+        ) {
+          map.setPaintProperty(layer.id, 'line-color', '#d5dde6');
+        }
       }
     } catch {
       // Skip unsupported properties
@@ -436,7 +456,7 @@ function apply3DBuildingsLayer(map: maplibregl.Map, show3d: boolean, accentHex: 
             13.6,
             ['coalesce', ['get', 'render_min_height'], 0],
           ],
-          'fill-extrusion-opacity': 0.92,
+          'fill-extrusion-opacity': 0.68,
         },
       },
       beforeId
@@ -596,10 +616,10 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
     () => typeof navigator !== 'undefined' && navigator.onLine === false
   );
   const [onlineStyleReady, setOnlineStyleReady] = useState(false);
+  const [onlineTilesReady, setOnlineTilesReady] = useState(false);
   const [offlineRouteCoords, setOfflineRouteCoords] = useState<Array<[number, number]> | null>(null);
   const [offlineDestCoords, setOfflineDestCoords] = useState<[number, number] | null>(null);
   const [offlineRecenterSignal, setOfflineRecenterSignal] = useState(0);
-  const [routeStatus, setRouteStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [webglError, setWebglError] = useState(false);
   const [liveGpsOverride, setLiveGpsOverride] = useState<{
     lat: number;
@@ -663,7 +683,25 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
     const dx = e.clientX - swipeRef.current.startX;
     const dy = e.clientY - swipeRef.current.startY;
     swipeRef.current.active = false;
-    if (Math.abs(dx) >= 40 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+    if (Math.abs(dx) >= 36 && Math.abs(dx) > Math.abs(dy) * 1.1) {
+      toggleDomePage();
+    }
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    const t = e.touches[0];
+    if (!t) return;
+    swipeRef.current = { active: true, startX: t.clientX, startY: t.clientY };
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (!swipeRef.current.active) return;
+    const t = e.changedTouches[0];
+    swipeRef.current.active = false;
+    if (!t) return;
+    const dx = t.clientX - swipeRef.current.startX;
+    const dy = t.clientY - swipeRef.current.startY;
+    if (Math.abs(dx) >= 36 && Math.abs(dx) > Math.abs(dy) * 1.1) {
       toggleDomePage();
     }
   };
@@ -711,23 +749,25 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
         if (navStartedRef.current) {
           map.easeTo({
             center: [originLng, originLat],
-            zoom: is3d ? 16.4 : 16,
-            pitch: is3d ? 58 : 0,
-            bearing: is3d ? carHeading : 0,
+            zoom: is3d ? 18.6 : 17.6,
+            pitch: is3d ? 64 : 0,
+            bearing: is3d ? (carHeading || DEFAULT_3D_IDLE_BEARING) : 0,
+            padding: is3d ? CHASE_CAMERA_PADDING : { top: 0, bottom: 0, left: 0, right: 0 },
             duration: 600,
           });
         } else if (routeBoundsRef.current) {
           map.fitBounds(routeBoundsRef.current, {
             padding: 36,
-            pitch: is3d ? 46 : 0,
+            pitch: is3d ? 52 : 0,
             duration: 600,
           });
         } else {
           map.easeTo({
             center: [originLng, originLat],
-            zoom: is3d ? 14.8 : 13,
-            pitch: is3d ? 58 : 0,
-            bearing: is3d ? (isFreeDriving ? carHeading : 22) : 0,
+            zoom: is3d ? 17.6 : 16.8,
+            pitch: is3d ? 62 : 0,
+            bearing: is3d ? (isFreeDriving && carHeading ? carHeading : DEFAULT_3D_IDLE_BEARING) : 0,
+            padding: is3d ? CHASE_CAMERA_PADDING : { top: 0, bottom: 0, left: 0, right: 0 },
             duration: 600,
           });
         }
@@ -793,6 +833,7 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
     offlineFallbackActiveRef.current = true;
     setUsingOfflineBase(true);
     setOnlineStyleReady(false);
+    setOnlineTilesReady(false);
     styleLoadedRef.current = false;
     const cached = offlineGeoJsonRef.current;
     map.setStyle(
@@ -883,10 +924,10 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
         container: host,
         style: initialStyle,
         center: [originLng, originLat],
-        zoom: is3d ? 14.8 : 13,
-        pitch: is3d ? 58 : 0,
-        bearing: is3d ? 22 : 0,
-        maxPitch: 64,
+        zoom: is3d ? 17.6 : 16.8,
+        pitch: is3d ? 62 : 0,
+        bearing: is3d ? DEFAULT_3D_IDLE_BEARING : 0,
+        maxPitch: 66,
         attributionControl: false,
         antialias: false,
         pixelRatio: ts7Optimized ? 1 : Math.min(window.devicePixelRatio || 1, 1.5),
@@ -917,6 +958,18 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
       map.resize();
     });
 
+    map.on('idle', () => {
+      if (styleLoadedRef.current && !offlineFallbackActiveRef.current) {
+        try {
+          if (map.isStyleLoaded() && map.areTilesLoaded()) {
+            setOnlineTilesReady(true);
+          }
+        } catch {
+          setOnlineTilesReady(true);
+        }
+      }
+    });
+
     map.on('style.load', () => {
       styleLoadedRef.current = true;
       if (!offlineFallbackActiveRef.current && mapStyleRef.current === 'day') {
@@ -926,6 +979,7 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
         setOnlineStyleReady(true);
       } else if (offlineFallbackActiveRef.current) {
         setOnlineStyleReady(false);
+        setOnlineTilesReady(false);
         const src = map.getSource(OFFLINE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
         if (src && offlineGeoJsonRef.current) {
           src.setData(offlineGeoJsonRef.current as unknown as GeoJSON.FeatureCollection);
@@ -1004,6 +1058,7 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
     prevStyleRef.current = mapStyle;
     styleLoadedRef.current = false;
     setOnlineStyleReady(false);
+    setOnlineTilesReady(false);
     if (mapStyle === 'day' && offlineFallbackActiveRef.current) {
       map.setStyle(
         buildOfflineQatarStyle(
@@ -1045,13 +1100,10 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
     }
 
     map.easeTo({
-      pitch: is3d ? (navStarted || isFreeDriving ? 58 : 56) : 0,
-      bearing: is3d ? (navStarted || isFreeDriving ? carHeading : 22) : 0,
-      zoom: navStarted
-        ? is3d
-          ? 16.4
-          : 16
-        : Math.max(is3d ? 14.2 : 12.8, Math.min(map.getZoom(), is3d ? 15.6 : 14.2)),
+      pitch: is3d ? (navStarted ? 64 : 62) : 0,
+      bearing: is3d ? (isFreeDriving && carHeading ? carHeading : DEFAULT_3D_IDLE_BEARING) : 0,
+      zoom: navStarted ? (is3d ? 18.6 : 17.6) : is3d ? 17.6 : 16.8,
+      padding: is3d ? CHASE_CAMERA_PADDING : { top: 0, bottom: 0, left: 0, right: 0 },
       duration: 650,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1116,9 +1168,10 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
     const is3d = mapDimRef.current === '3d';
     map.easeTo({
       center: [originLng, originLat],
-      zoom: is3d ? 16.4 : 16,
-      pitch: is3d ? 58 : 0,
-      bearing: is3d ? carHeading : 0,
+      zoom: is3d ? 18.6 : 17.6,
+      pitch: is3d ? 64 : 0,
+      bearing: is3d ? (carHeading || DEFAULT_3D_IDLE_BEARING) : 0,
+      padding: is3d ? CHASE_CAMERA_PADDING : { top: 0, bottom: 0, left: 0, right: 0 },
       duration: 700,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1132,8 +1185,10 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
     const is3d = mapDimRef.current === '3d';
     map.easeTo({
       center: [originLng, originLat],
-      bearing: is3d ? carHeading : 0,
-      pitch: is3d ? 58 : 0,
+      zoom: navStarted ? (is3d ? 18.6 : 17.6) : is3d ? 17.6 : 16.8,
+      bearing: is3d ? (carHeading || DEFAULT_3D_IDLE_BEARING) : 0,
+      pitch: is3d ? (navStarted ? 64 : 62) : 0,
+      padding: is3d ? CHASE_CAMERA_PADDING : { top: 0, bottom: 0, left: 0, right: 0 },
       duration: 500,
     });
   }, [navStarted, isFreeDriving, originLat, originLng, carHeading]);
@@ -1164,12 +1219,10 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
 
     if (!isNavigating || !destLabel) {
       clearRoute();
-      setRouteStatus('idle');
       return;
     }
 
     const controller = new AbortController();
-    setRouteStatus('loading');
 
     const routeInput: ActiveRoute = {
       label: destLabel,
@@ -1198,7 +1251,6 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
               .setLngLat([destLngProp, destLatProp])
               .addTo(map);
           }
-          setRouteStatus('error');
           return;
         }
 
@@ -1242,7 +1294,6 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
         }
 
         onMetricsRef.current?.(destLabel, real.distanceKm, real.etaMin, real.destLat, real.destLng);
-        setRouteStatus('ready');
       }
     );
 
@@ -1261,23 +1312,25 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
     if (navStarted) {
       map.easeTo({
         center: [originLng, originLat],
-        zoom: is3d ? 16.4 : 16,
-        pitch: is3d ? 58 : 0,
-        bearing: is3d ? carHeading : 0,
+        zoom: is3d ? 18.6 : 17.6,
+        pitch: is3d ? 64 : 0,
+        bearing: is3d ? (carHeading || DEFAULT_3D_IDLE_BEARING) : 0,
+        padding: is3d ? CHASE_CAMERA_PADDING : { top: 0, bottom: 0, left: 0, right: 0 },
         duration: 600,
       });
     } else if (isNavigating && routeBoundsRef.current) {
       map.fitBounds(routeBoundsRef.current, {
         padding: 36,
-        pitch: is3d ? 46 : 0,
+        pitch: is3d ? 52 : 0,
         duration: 600,
       });
     } else {
       map.easeTo({
         center: [originLng, originLat],
-        zoom: is3d ? 14.8 : 13,
-        pitch: is3d ? 58 : 0,
-        bearing: is3d ? (isFreeDriving ? carHeading : 22) : 0,
+        zoom: is3d ? 17.6 : 16.8,
+        pitch: is3d ? 62 : 0,
+        bearing: is3d ? (isFreeDriving && carHeading ? carHeading : DEFAULT_3D_IDLE_BEARING) : 0,
+        padding: is3d ? CHASE_CAMERA_PADDING : { top: 0, bottom: 0, left: 0, right: 0 },
         duration: 600,
       });
     }
@@ -1338,9 +1391,9 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
               domePage === 'speed' && embedded ? 'opacity-0 pointer-events-none' : 'opacity-100'
             }`}
           >
-            {/* Guaranteed zero-network, zero-worker Qatar 3D map canvas: shown offline,
-                while online tiles load, or if WebGL fails — NEVER a blank white screen! */}
-            {(usingOfflineBase || webglError || !onlineStyleReady) && (
+            {/* Guaranteed zero-network, zero-worker Qatar 3D map canvas: stays visible
+                offline, while online tiles finish loading, or if WebGL fails — NEVER blank white! */}
+            {(usingOfflineBase || webglError || !onlineTilesReady) && (
               <div className="absolute inset-0 z-[10] bg-[#e6edf4]">
                 <OfflineQatarCanvas
                   centerLat={originLat}
@@ -1357,12 +1410,12 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
               </div>
             )}
 
-            {/* Online MapLibre GL 3D vector / Satellite map (crossfades cleanly on top when online tiles load) */}
+            {/* Online MapLibre GL 3D vector / Satellite map (crossfades cleanly ONLY once tiles are painted) */}
             {!webglError && (
               <div
                 ref={mapHostRef}
                 className={`relative w-full h-full z-0 bg-[#e6edf4] transition-opacity duration-300 ${
-                  !usingOfflineBase && onlineStyleReady
+                  !usingOfflineBase && onlineStyleReady && onlineTilesReady
                     ? 'opacity-100'
                     : 'opacity-0 pointer-events-none'
                 }`}
@@ -1371,7 +1424,7 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
             )}
 
             {/* Subtle morning sky horizon mist near top of online 3D dome */}
-            {mapDimension === '3d' && !webglError && !usingOfflineBase && onlineStyleReady && mapStyle === 'day' && (
+            {mapDimension === '3d' && !webglError && !usingOfflineBase && onlineTilesReady && mapStyle === 'day' && (
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-x-0 top-0 h-[28%] z-[420]"
@@ -1388,6 +1441,8 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
             <div
               onPointerDown={handleSwipeStart}
               onPointerUp={handleSwipeEnd}
+              onTouchStart={handleTouchStart}
+              onTouchEnd={handleTouchEnd}
               className="absolute inset-0 z-[430] bg-black cursor-grab active:cursor-grabbing"
               aria-label="Fiery speedometer inside globe"
             >
@@ -1415,22 +1470,6 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
                   : 'inset 0 4px 12px rgba(255,255,255,0.45), inset 0 -10px 20px rgba(15,23,42,0.12), inset 0 0 0 1px rgba(255,255,255,0.55)',
             }}
           />
-
-          {/* Compact unclipped routing status badge */}
-          {domePage === 'map' && isNavigating && (routeStatus === 'loading' || routeStatus === 'error') && (
-            <div
-              className="pointer-events-none absolute bottom-7 left-1/2 -translate-x-1/2 z-[500] max-w-[78%] truncate px-2.5 py-1 rounded-full text-[10px] font-medium text-center"
-              style={{
-                background: 'rgba(6, 16, 28, 0.92)',
-                border: `1px solid ${
-                  routeStatus === 'error' ? 'rgba(226,164,88,0.65)' : `${visual.rimHex}66`
-                }`,
-                color: routeStatus === 'error' ? '#f5c787' : '#e6f8ff',
-              }}
-            >
-              {routeStatus === 'loading' ? 'Calculating route…' : 'Offline · Qatar 3D Ready'}
-            </div>
-          )}
         </div>
       </div>
 
@@ -1453,6 +1492,8 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
         <div
           onPointerDown={handleSwipeStart}
           onPointerUp={handleSwipeEnd}
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
           className="flex items-center justify-between gap-2 px-3.5 pt-2 pb-0.5 shrink-0 z-10"
         >
           <button
@@ -1507,20 +1548,32 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
           {glassDomeMap}
         </div>
 
-        {/* Footer strip with Swipe Dots (Map | Speed) + 3D/2D + Layers + Recenter */}
+        {/* Footer strip with dim Left/Right Arrows + Swipe Dots + Search + 3D/2D + Layers + Recenter */}
         <div
           onPointerDown={handleSwipeStart}
           onPointerUp={handleSwipeEnd}
-          className="flex items-center justify-between gap-2 px-3.5 py-1.5 border-t border-white/[0.06] shrink-0"
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+          className="flex items-center justify-between gap-2 px-2.5 py-1.5 border-t border-white/[0.06] shrink-0"
         >
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 min-w-0">
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={toggleDomePage}
+                title="Previous globe view"
+                aria-label="Previous globe view"
+                className="min-w-[24px] min-h-[28px] flex items-center justify-center rounded-full text-white/18 hover:text-white/55 active:text-white/85 transition-colors cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+
               <button
                 type="button"
                 onClick={() => setDomePage('map')}
                 aria-label="Show 3D Map inside globe"
                 className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                  domePage === 'map' ? 'w-4 bg-[#5ce0ff]' : 'w-1.5 bg-white/25 hover:bg-white/45'
+                  domePage === 'map' ? 'w-3.5 bg-[#5ce0ff]' : 'w-1.5 bg-white/25 hover:bg-white/45'
                 }`}
               />
               <button
@@ -1528,29 +1581,41 @@ export const SnowGlobeNav: React.FC<SnowGlobeNavProps> = ({
                 onClick={() => setDomePage('speed')}
                 aria-label="Show Fiery Speedometer inside globe"
                 className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                  domePage === 'speed' ? 'w-4 bg-[#ff8e2b]' : 'w-1.5 bg-white/25 hover:bg-white/45'
+                  domePage === 'speed' ? 'w-3.5 bg-[#ff8e2b]' : 'w-1.5 bg-white/25 hover:bg-white/45'
                 }`}
               />
+
+              <button
+                type="button"
+                onClick={toggleDomePage}
+                title="Next globe view"
+                aria-label="Next globe view"
+                className="min-w-[24px] min-h-[28px] flex items-center justify-center rounded-full text-white/18 hover:text-white/55 active:text-white/85 transition-colors cursor-pointer"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
             </div>
 
             {domePage === 'map' ? (
               <button
                 type="button"
                 onClick={onExpandNav}
-                className="flex items-center gap-1.5 min-w-0 text-left text-xs text-white/75 hover:text-white transition-colors cursor-pointer"
+                title="Search destination"
+                aria-label="Search destination"
+                className="flex items-center gap-1.5 min-w-0 px-2 py-1 rounded-full hover:bg-white/[0.08] text-left text-xs text-white/75 hover:text-white transition-colors cursor-pointer"
               >
-                <Maximize2 className="w-3 h-3 text-white/50 shrink-0" />
+                <Search className="w-3 h-3 text-white/55 shrink-0" />
                 <span className="truncate font-medium">
-                  {isNavigating && activeRoute ? `${activeRoute.label}` : 'Maps'}
+                  {isNavigating && activeRoute ? activeRoute.label : 'Search'}
                 </span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => setDomePage('map')}
-                className="text-xs font-medium text-[#ffbe76] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                className="px-1.5 text-xs font-medium text-[#ffbe76] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
               >
-                Back to 3D Map
+                Map
               </button>
             )}
           </div>

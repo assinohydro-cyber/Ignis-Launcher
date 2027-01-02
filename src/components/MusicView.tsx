@@ -7,7 +7,6 @@ import {
   Search,
   SkipBack,
   SkipForward,
-  Star,
   Trash2,
   Volume2,
   VolumeX,
@@ -20,19 +19,15 @@ import { audioEngine } from '../utils/audioEngine';
 interface MusicViewProps {
   tracks: StoredTrack[];
   currentTrackId: string | null;
-  startupTrackId: string | null;
-  autoPlayOnStart: boolean;
   isPlaying: boolean;
   currentTime?: number;
   duration?: number;
   muted?: boolean;
   volume?: number;
+  fileInputId?: string;
   onAddFiles: (files: FileList | File[]) => void;
   onSelectTrack: (track: StoredTrack) => void;
-  onSetStartupTrack: (id: string) => void;
   onDeleteTrack: (id: string) => void;
-  onToggleAutoPlay: (enabled: boolean) => void;
-  onOpenFilePicker: () => void;
   onTogglePlay?: () => void;
   onPrev?: () => void;
   onNext?: () => void;
@@ -44,19 +39,15 @@ interface MusicViewProps {
 export const MusicView: React.FC<MusicViewProps> = ({
   tracks,
   currentTrackId,
-  startupTrackId,
-  autoPlayOnStart,
   isPlaying,
   currentTime = 0,
   duration = 0,
   muted = false,
   volume = 0.72,
+  fileInputId = 'ignis-music-file-input',
   onAddFiles,
   onSelectTrack,
-  onSetStartupTrack,
   onDeleteTrack,
-  onToggleAutoPlay,
-  onOpenFilePicker,
   onTogglePlay,
   onPrev,
   onNext,
@@ -132,26 +123,15 @@ export const MusicView: React.FC<MusicViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => onToggleAutoPlay(!autoPlayOnStart)}
-            className={`min-h-[42px] px-4 rounded-xl text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-              autoPlayOnStart
-                ? 'bg-[#7ec5e2]/16 text-[#8fd0ff]'
-                : 'bg-white/[0.06] text-white/55 hover:text-white'
-            }`}
-          >
-            Auto-start {autoPlayOnStart ? 'On' : 'Off'}
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenFilePicker}
-            className="min-h-[42px] px-4 rounded-xl bg-[#dfe3e8] hover:bg-white text-[#121418] text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+          <label
+            htmlFor={fileInputId}
+            role="button"
+            tabIndex={0}
+            className="min-h-[42px] px-4 rounded-xl bg-[#dfe3e8] hover:bg-white text-[#121418] text-xs font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors select-none"
           >
             <FolderPlus className="w-4 h-4" />
             <span>Import MP3</span>
-          </button>
+          </label>
         </div>
       </div>
 
@@ -166,17 +146,18 @@ export const MusicView: React.FC<MusicViewProps> = ({
               Your car library is empty
             </div>
             <p className="text-xs text-white/50 leading-relaxed">
-              Import .mp3, .m4a, .wav, or .flac files stored on this head unit. Your chosen startup
-              track saves locally and plays automatically when the car starts.
+              Import .mp3, .m4a, .wav, or .flac files stored on this head unit to build your music
+              library. To pick an auto-start sound, open Settings.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onOpenFilePicker}
-            className="mt-1 min-h-[48px] px-6 rounded-2xl bg-[#dfe3e8] hover:bg-white text-[#121418] text-sm font-semibold transition-colors cursor-pointer"
+          <label
+            htmlFor={fileInputId}
+            role="button"
+            tabIndex={0}
+            className="mt-1 min-h-[48px] px-6 rounded-2xl bg-[#dfe3e8] hover:bg-white text-[#121418] text-sm font-semibold inline-flex items-center justify-center transition-colors cursor-pointer select-none"
           >
             Select audio files
-          </button>
+          </label>
         </div>
       ) : (
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-5 overflow-y-auto lg:overflow-hidden cockpit-scroll pb-2">
@@ -370,10 +351,8 @@ export const MusicView: React.FC<MusicViewProps> = ({
             </div>
 
             <div className="flex-1 min-h-0 overflow-y-auto cockpit-scroll divide-y divide-white/[0.06] border-t border-white/[0.06] pr-1">
-              {filteredTracks.map((track, idx) => {
+              {filteredTracks.map((track) => {
                 const isCurrent = track.id === currentTrackId;
-                const isStartup =
-                  startupTrackId === track.id || (!startupTrackId && idx === 0);
                 return (
                   <div
                     key={track.id}
@@ -414,31 +393,11 @@ export const MusicView: React.FC<MusicViewProps> = ({
                           <span className="font-mono tabular-nums">
                             {formatDuration(track.duration)}
                           </span>
-                          {isStartup && (
-                            <>
-                              <span aria-hidden="true"> · </span>
-                              <span className="text-[#e8b670]">Startup</span>
-                            </>
-                          )}
                         </div>
                       </div>
                     </button>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => onSetStartupTrack(track.id)}
-                        title={isStartup ? 'Car startup track' : 'Set as car startup track'}
-                        aria-label={`Set ${track.name} as startup track`}
-                        className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
-                          isStartup
-                            ? 'bg-[#e2a458]/18 text-[#e8b670]'
-                            : 'bg-transparent hover:bg-white/[0.07] text-white/45 hover:text-white'
-                        }`}
-                      >
-                        <Star className={`w-4 h-4 ${isStartup ? 'fill-current' : ''}`} />
-                      </button>
-
                       <button
                         type="button"
                         onClick={() => onDeleteTrack(track.id)}

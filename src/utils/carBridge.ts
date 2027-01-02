@@ -22,6 +22,7 @@ export interface IgnisNativeBridgeApi {
   onRouteChanged?: (label: string, distanceKm: number, etaMin: number) => void;
   onNavigationStopped?: () => void;
   onGlobeTapped?: () => void;
+  onBootComplete?: (playNativeFallback: boolean) => void;
   getDeviceInfo?: () => string;
   getInstalledApps?: () => string;
   launchApp?: (packageName: string) => boolean;
@@ -67,6 +68,7 @@ export interface VehicleTelemetryPayload {
 interface IgnisCarBridgeGlobal {
   updateVehicle: (payload: VehicleTelemetryPayload) => void;
   updateConnectivity: (payload: Partial<ConnectivityStatus>) => void;
+  onCarShutdown?: () => void;
 }
 
 declare global {

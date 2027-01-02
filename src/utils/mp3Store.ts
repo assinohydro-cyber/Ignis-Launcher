@@ -1,8 +1,24 @@
 import { StoredTrack } from '../types/launcher';
 
 const DB_NAME = 'camry-210178-mp3-store';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'tracks';
+const STARTUP_STORE_NAME = 'startup_audio';
+const STARTUP_KEY = 'default';
+
+export interface StartupAudioMeta {
+  id: string;
+  name: string;
+  fileName: string;
+  size: number;
+  type: string;
+  duration: number;
+  addedAt: number;
+}
+
+interface StartupAudioRecord extends StartupAudioMeta {
+  blob: Blob;
+}
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -11,6 +27,9 @@ function openDb(): Promise<IDBDatabase> {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STARTUP_STORE_NAME)) {
+        db.createObjectStore(STARTUP_STORE_NAME, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -125,6 +144,78 @@ export async function clearAllTracks(): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     tx.objectStore(STORE_NAME).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+
+export async function saveStartupAudioFile(file: File): Promise<StartupAudioMeta> {
+  const db = await openDb();
+  const cleanedName = file.name.replace(/\.(mp3|m4a|wav|ogg|flac|aac)$/i, '').trim();
+  const duration = await readAudioDuration(file);
+  const record: StartupAudioRecord = {
+    id: STARTUP_KEY,
+    name: cleanedName || file.name,
+    fileName: file.name,
+    size: file.size,
+    type: file.type || 'audio/mpeg',
+    duration,
+    addedAt: Date.now(),
+    blob: file,
+  };
+
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STARTUP_STORE_NAME, 'readwrite');
+    tx.objectStore(STARTUP_STORE_NAME).put(record);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+
+  db.close();
+  const { blob: _blob, ...meta } = record;
+  return meta;
+}
+
+export async function getStartupAudioMeta(): Promise<StartupAudioMeta | null> {
+  try {
+    const db = await openDb();
+    const record = await new Promise<StartupAudioRecord | undefined>((resolve, reject) => {
+      const tx = db.transaction(STARTUP_STORE_NAME, 'readonly');
+      const req = tx.objectStore(STARTUP_STORE_NAME).get(STARTUP_KEY);
+      req.onsuccess = () => resolve(req.result as StartupAudioRecord | undefined);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    if (!record) return null;
+    const { blob: _blob, ...meta } = record;
+    return meta;
+  } catch {
+    return null;
+  }
+}
+
+export async function getStartupAudioBlob(): Promise<Blob | null> {
+  try {
+    const db = await openDb();
+    const record = await new Promise<StartupAudioRecord | undefined>((resolve, reject) => {
+      const tx = db.transaction(STARTUP_STORE_NAME, 'readonly');
+      const req = tx.objectStore(STARTUP_STORE_NAME).get(STARTUP_KEY);
+      req.onsuccess = () => resolve(req.result as StartupAudioRecord | undefined);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    return record?.blob ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteStartupAudio(): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STARTUP_STORE_NAME, 'readwrite');
+    tx.objectStore(STARTUP_STORE_NAME).delete(STARTUP_KEY);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });

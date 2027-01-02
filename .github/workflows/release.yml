@@ -677,6 +677,7 @@ jobs:
 
           import android.Manifest
           import android.annotation.SuppressLint
+          import android.app.Activity
           import android.content.Context
           import android.content.Intent
           import android.content.pm.ApplicationInfo
@@ -706,8 +707,11 @@ jobs:
           class MainActivity : AppCompatActivity() {
               private lateinit var webView: WebView
               private var startupPlayer: MediaPlayer? = null
+              private var filePathCallback: ValueCallback<Array<Uri>>? = null
+              private val FILE_CHOOSER_REQUEST = 4002
               private val bgColor = Color.parseColor("#000000")
               private var canbusTempReceiver: android.content.BroadcastReceiver? = null
+              private var shutdownReceiver: android.content.BroadcastReceiver? = null
               private var lastOutsideTempC: Double? = null
 
               inner class IgnisNativeBridge {
@@ -724,6 +728,33 @@ jobs:
                   @JavascriptInterface
                   fun onGlobeTapped() {
                       // Hook when user taps the 3D globe dome
+                  }
+
+                  @JavascriptInterface
+                  fun onBootComplete(playNativeFallback: Boolean) {
+                      if (playNativeFallback) {
+                          runOnUiThread {
+                              playStartupMp3()
+                          }
+                      }
+                  }
+
+                  @JavascriptInterface
+                  fun getCarTelemetry(): String {
+                      val temp = lastOutsideTempC ?: readOutsideTempFromSystem()
+                      if (temp != null) {
+                          lastOutsideTempC = temp
+                      }
+                      return JSONObject().apply {
+                          if (temp != null) {
+                              put("outsideTempC", temp)
+                              put("source", "car")
+                          } else {
+                              put("outsideTempC", JSONObject.NULL)
+                              put("source", "none")
+                          }
+                          put("updatedAt", System.currentTimeMillis())
+                      }.toString()
                   }
 
                   @JavascriptInterface
@@ -1060,6 +1091,18 @@ jobs:
                           return false
                       }
 
+                      override fun onPageFinished(view: WebView?, url: String?) {
+                          super.onPageFinished(view, url)
+                          val temp = lastOutsideTempC ?: readOutsideTempFromSystem()
+                          if (temp != null) {
+                              lastOutsideTempC = temp
+                              view?.evaluateJavascript(
+                                  "window.IgnisCarBridge && window.IgnisCarBridge.updateVehicle({ tempC: \$temp });",
+                                  null
+                              )
+                          }
+                      }
+
                       override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                           view?.post {
                               try {
@@ -1076,6 +1119,80 @@ jobs:
                       ) {
                           callback?.invoke(origin, true, false)
                       }
+
+                      override fun onShowFileChooser(
+                          webView: WebView?,
+                          callback: ValueCallback<Array<Uri>>?,
+                          params: FileChooserParams?
+                      ): Boolean {
+                          filePathCallback?.onReceiveValue(null)
+                          filePathCallback = callback
+                          val allowMultiple = params?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                          val acceptRaw = (params?.acceptTypes ?: emptyArray()).joinToString(",").lowercase()
+                          val wantsImage = acceptRaw.contains("image")
+                          val wantsAudio = acceptRaw.contains("audio") ||
+                              acceptRaw.contains(".mp3") ||
+                              acceptRaw.contains(".m4a") ||
+                              acceptRaw.contains(".wav") ||
+                              acceptRaw.contains(".ogg") ||
+                              acceptRaw.contains(".flac") ||
+                              acceptRaw.contains(".aac")
+                          val mimeType = when {
+                              wantsImage && !wantsAudio -> "image/*"
+                              wantsAudio && !wantsImage -> "audio/*"
+                              else -> "*/*"
+                          }
+                          val docIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                              addCategory(Intent.CATEGORY_OPENABLE)
+                              type = mimeType
+                              if (mimeType == "audio/*") {
+                                  putExtra(
+                                      Intent.EXTRA_MIME_TYPES,
+                                      arrayOf(
+                                          "audio/mpeg",
+                                          "audio/mp3",
+                                          "audio/mp4",
+                                          "audio/x-m4a",
+                                          "audio/aac",
+                                          "audio/wav",
+                                          "audio/x-wav",
+                                          "audio/ogg",
+                                          "audio/flac",
+                                          "audio/*"
+                                      )
+                                  )
+                              }
+                              if (allowMultiple) {
+                                  putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                              }
+                          }
+                          val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                              addCategory(Intent.CATEGORY_OPENABLE)
+                              type = mimeType
+                              if (allowMultiple) {
+                                  putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                              }
+                          }
+                          return try {
+                              startActivityForResult(
+                                  Intent.createChooser(docIntent, "Select file"),
+                                  FILE_CHOOSER_REQUEST
+                              )
+                              true
+                          } catch (_: Exception) {
+                              try {
+                                  startActivityForResult(
+                                      Intent.createChooser(fallbackIntent, "Select file"),
+                                      FILE_CHOOSER_REQUEST
+                                  )
+                                  true
+                              } catch (_: Exception) {
+                                  filePathCallback?.onReceiveValue(null)
+                                  filePathCallback = null
+                                  false
+                              }
+                          }
+                      }
                   }
 
                   // Serve bundled dist/ over a secure HTTPS origin so ES modules, fetch, & GPS work cleanly
@@ -1088,7 +1205,7 @@ jobs:
                       }
                   }
                   webView.loadUrl("https://appassets.androidplatform.net/index.html")
-                  playStartupMp3()
+                  // Startup sound plays only after the boot screen completes (triggered via IgnisNativeBridge.onBootComplete)
                   registerCanbusOutsideTempReceiver()
                   AutoUpdater.startAutoCheckLoop(this, "${VER}")
 
@@ -1122,6 +1239,27 @@ jobs:
                       webView.onPause()
                   }
                   super.onPause()
+              }
+
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == FILE_CHOOSER_REQUEST) {
+                      val callback = filePathCallback ?: return
+                      filePathCallback = null
+                      val results: Array<Uri>? = if (resultCode == Activity.RESULT_OK && data != null) {
+                          val clip = data.clipData
+                          when {
+                              clip != null && clip.itemCount > 0 ->
+                                  Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+                              data.data != null ->
+                                  arrayOf(data.data!!)
+                              else -> null
+                          }
+                      } else {
+                          null
+                      }
+                      callback.onReceiveValue(results)
+                  }
               }
 
               override fun onRequestPermissionsResult(
@@ -1209,38 +1347,117 @@ jobs:
                   } catch (_: Exception) {}
               }
 
+              private fun parseTempCandidate(raw: Any?, isFahrenheit: Boolean = false): Double? {
+                  val num = when (raw) {
+                      is Double -> raw
+                      is Float -> raw.toDouble()
+                      is Int -> raw.toDouble()
+                      is Long -> raw.toDouble()
+                      is Short -> raw.toDouble()
+                      is Byte -> raw.toDouble()
+                      is String -> raw.replace("[^0-9.-]".toRegex(), "").toDoubleOrNull()
+                      else -> null
+                  } ?: return null
+                  // Ignore common CANBUS sentinel values for "unavailable"
+                  if (num == 255.0 || num == -255.0 || num == 65535.0 || num == -40.0 || num == -128.0) return null
+                  // Some Topway TS7/Toyota CAN packets send tenths of a degree (e.g., 245 -> 24.5 C)
+                  var temp = if (Math.abs(num) >= 100.0 && Math.abs(num) <= 750.0) num / 10.0 else num
+                  if (isFahrenheit) {
+                      temp = (temp - 32.0) * 5.0 / 9.0
+                  }
+                  return if (temp in -45.0..75.0) temp else null
+              }
+
+              private fun readOutsideTempFromSystem(): Double? {
+                  val sysKeys = listOf(
+                      "out_temp",
+                      "outside_temp",
+                      "ambient_temp",
+                      "can_out_temp",
+                      "car_out_temp",
+                      "ts_out_temp",
+                      "mcu_out_temp",
+                      "ext_temp",
+                      "air_out_temp"
+                  )
+                  for (k in sysKeys) {
+                      try {
+                          val s = android.provider.Settings.System.getString(contentResolver, k)
+                          val p = parseTempCandidate(s)
+                          if (p != null) return p
+                      } catch (_: Exception) {}
+                      try {
+                          val g = android.provider.Settings.Global.getString(contentResolver, k)
+                          val p = parseTempCandidate(g)
+                          if (p != null) return p
+                      } catch (_: Exception) {}
+                  }
+                  val propKeys = listOf(
+                      "persist.ts.out_temp",
+                      "persist.sys.out_temp",
+                      "sys.can.out_temp",
+                      "sys.ts.out_temp",
+                      "ro.car.out_temp"
+                  )
+                  try {
+                      val spClass = Class.forName("android.os.SystemProperties")
+                      val getMethod = spClass.getMethod("get", String::class.java)
+                      for (pk in propKeys) {
+                          val v = getMethod.invoke(null, pk) as? String
+                          val p = parseTempCandidate(v)
+                          if (p != null) return p
+                      }
+                  } catch (_: Exception) {}
+                  return null
+              }
+
               private fun registerCanbusOutsideTempReceiver() {
                   if (canbusTempReceiver != null) return
                   val filter = android.content.IntentFilter().apply {
                       addAction("com.ts.can.OUTSIDE_TEMP")
+                      addAction("com.ts.can.OUT_TEMP")
+                      addAction("com.ts.can.ACTION_CAN_INFO")
+                      addAction("com.ts.can.TOYOTA_TEMP")
+                      addAction("com.ts.can.TEMP")
+                      addAction("com.ts.MainUI.CAN_INFO")
                       addAction("com.ts.action.OUTSIDE_TEMP")
+                      addAction("com.ts.action.OUT_TEMP")
+                      addAction("com.ts.action.MCU_DATA")
+                      addAction("com.ts.action.CAR_INFO")
                       addAction("com.tw.car.OUTSIDE_TEMP")
+                      addAction("com.tw.car.OUT_TEMP")
+                      addAction("com.tw.canbus.OUTSIDE_TEMP")
                       addAction("com.tw.action.MCU_DATA")
+                      addAction("com.tw.action.CAR_INFO")
                       addAction("com.syu.canbus.OUTSIDE_TEMP")
+                      addAction("com.syu.ms.ACTION_OUT_TEMP")
+                      addAction("com.syu.can.TEMP")
                       addAction("com.nwd.action.ACTION_MCU_TEMP")
                       addAction("com.xyauto.can.OUTSIDE_TEMP")
+                      addAction("com.xyauto.broadcast.TEMP")
+                      addAction("com.fyt.boot.AC_INFO")
+                      addAction("com.qf.action.OUTSIDE_TEMP")
+                      addAction("com.forfan.car.OUT_TEMP")
                       addAction("android.intent.action.CAR_OUTSIDE_TEMP")
+                      addAction("android.car.PROPERTY_UPDATE")
                   }
-                  val keys = listOf("temp", "outside_temp", "out_temp", "ambient_temp", "tempC", "temperature", "value")
+                  val keys = listOf(
+                      "temp", "outside_temp", "out_temp", "outTemp", "outsideTemp",
+                      "ambient_temp", "ambientTemp", "tempC", "temperature", "value",
+                      "ext_temp", "env_temp", "air_out_temp", "can_temp", "car_temp"
+                  )
                   val receiver = object : android.content.BroadcastReceiver() {
                       override fun onReceive(context: Context?, intent: Intent?) {
                           val extras = intent?.extras ?: return
+                          val unitVal = extras.get("unit") ?: extras.get("temp_unit")
+                          val isF = unitVal == 1 || unitVal?.toString()?.equals("F", ignoreCase = true) == true
                           var parsed: Double? = null
                           for (k in keys) {
                               if (!extras.containsKey(k)) continue
-                              val raw = extras.get(k)
-                              parsed = when (raw) {
-                                  is Double -> raw
-                                  is Float -> raw.toDouble()
-                                  is Int -> raw.toDouble()
-                                  is Long -> raw.toDouble()
-                                  is String -> raw.replace("[^0-9.-]".toRegex(), "").toDoubleOrNull()
-                                  else -> null
-                              }
+                              parsed = parseTempCandidate(extras.get(k), isF)
                               if (parsed != null) break
                           }
                           val tempVal = parsed ?: return
-                          if (tempVal < -50.0 || tempVal > 75.0) return
                           lastOutsideTempC = tempVal
                           if (::webView.isInitialized) {
                               webView.post {
@@ -1260,6 +1477,37 @@ jobs:
                           registerReceiver(receiver, filter)
                       }
                   } catch (_: Exception) {}
+
+                  // Also register car shutdown / ACC_OFF receiver so active trip auto-saves & resets on next car start
+                  if (shutdownReceiver == null) {
+                      val sdFilter = android.content.IntentFilter().apply {
+                          addAction(Intent.ACTION_SHUTDOWN)
+                          addAction(Intent.ACTION_SCREEN_OFF)
+                          addAction("com.ts.action.ACC_OFF")
+                          addAction("com.tw.action.ACC_OFF")
+                          addAction("com.syu.action.ACC_OFF")
+                      }
+                      val sdReceiver = object : android.content.BroadcastReceiver() {
+                          override fun onReceive(context: Context?, intent: Intent?) {
+                              if (::webView.isInitialized) {
+                                  webView.post {
+                                      webView.evaluateJavascript(
+                                          "window.IgnisCarBridge && window.IgnisCarBridge.onCarShutdown && window.IgnisCarBridge.onCarShutdown();",
+                                          null
+                                      )
+                                  }
+                              }
+                          }
+                      }
+                      shutdownReceiver = sdReceiver
+                      try {
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                              registerReceiver(sdReceiver, sdFilter, Context.RECEIVER_EXPORTED)
+                          } else {
+                              registerReceiver(sdReceiver, sdFilter)
+                          }
+                      } catch (_: Exception) {}
+                  }
               }
 
               @Deprecated("Deprecated in Java")
@@ -1268,10 +1516,22 @@ jobs:
               }
 
               override fun onDestroy() {
+                  if (::webView.isInitialized) {
+                      try {
+                          webView.evaluateJavascript(
+                              "window.IgnisCarBridge && window.IgnisCarBridge.onCarShutdown && window.IgnisCarBridge.onCarShutdown();",
+                              null
+                          )
+                      } catch (_: Exception) {}
+                  }
                   canbusTempReceiver?.let {
                       try { unregisterReceiver(it) } catch (_: Exception) {}
                   }
                   canbusTempReceiver = null
+                  shutdownReceiver?.let {
+                      try { unregisterReceiver(it) } catch (_: Exception) {}
+                  }
+                  shutdownReceiver = null
                   startupPlayer?.release()
                   if (::webView.isInitialized) {
                       webView.destroy()

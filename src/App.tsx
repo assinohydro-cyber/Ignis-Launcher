@@ -24,9 +24,14 @@ import {
 } from './types/launcher';
 import { audioEngine } from './utils/audioEngine';
 import {
+  StartupAudioMeta,
+  deleteStartupAudio,
   deleteStoredTrack,
+  getStartupAudioBlob,
+  getStartupAudioMeta,
   getTrackBlob,
   listStoredTracks,
+  saveStartupAudioFile,
   saveTrackFile,
 } from './utils/mp3Store';
 import { ActiveRoute } from './utils/navRoutes';
@@ -142,6 +147,10 @@ export default function App() {
   const [duration, setDuration] = useState(0);
   const [muted, setMuted] = useState(false);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  // Dedicated standalone auto-start sound (separate from Music library)
+  const [startupAudio, setStartupAudio] = useState<StartupAudioMeta | null>(null);
+  const [isStartupPlaying, setIsStartupPlaying] = useState(false);
+  const [startupAutoplayBlocked, setStartupAutoplayBlocked] = useState(false);
   const [bootBanner, setBootBanner] = useState(true);
   const [carGlow, setCarGlow] = useState(true);
   const [driveMode, setDriveMode] = useState<'SPORT' | 'NORMAL' | 'ECO'>('SPORT');
@@ -154,14 +163,10 @@ export default function App() {
   const [carStftPct, setCarStftPct] = useState<number | null>(null);
   const [carLtftPct, setCarLtftPct] = useState<number | null>(null);
   const [ignitionOn, setIgnitionOn] = useState<boolean>(true);
-  const [driveTimeMs, setDriveTimeMs] = useState<number>(() => loadActiveDrive()?.driveTimeMs ?? 0);
-  const [stopTimeMs, setStopTimeMs] = useState<number>(() => loadActiveDrive()?.stopTimeMs ?? 0);
-  const [tripFuelLitersExact, setTripFuelLitersExact] = useState<number>(
-    () => loadActiveDrive()?.tripFuelLitersExact ?? 0
-  );
-  const [fuelSource, setFuelSource] = useState<FuelDataSource>(
-    () => loadActiveDrive()?.fuelSource ?? 'estimated'
-  );
+  const [driveTimeMs, setDriveTimeMs] = useState<number>(0);
+  const [stopTimeMs, setStopTimeMs] = useState<number>(0);
+  const [tripFuelLitersExact, setTripFuelLitersExact] = useState<number>(0);
+  const [fuelSource, setFuelSource] = useState<FuelDataSource>('estimated');
   const [debugTelemetry, setDebugTelemetry] = useState<TelemetryDebugSnapshot | null>(null);
   const [fuelSettings, setFuelSettings] = useState<FuelSettings>(loadFuelSettings);
   const [driveHistory, setDriveHistory] = useState<DriveHistoryEntry[]>(loadDriveHistory);
@@ -181,9 +186,14 @@ export default function App() {
   const driveLongPressTriggeredRef = useRef(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const startupAudioRef = useRef<HTMLAudioElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const startupFileInputRef = useRef<HTMLInputElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
-  const initialBootTriedRef = useRef(false);
+  const startupObjectUrlRef = useRef<string | null>(null);
+  const startupPendingRef = useRef(true);
+  const startupAudioMetaRef = useRef<StartupAudioMeta | null>(null);
+  startupAudioMetaRef.current = startupAudio;
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -274,10 +284,32 @@ export default function App() {
               : prev.bluetoothConnected,
         }));
       },
+      onCarShutdown: () => {
+        finalizeCurrentTripRef.current?.();
+      },
     };
     return () => {
       delete window.IgnisCarBridge;
     };
+  }, []);
+
+  // Poll car outside temperature directly from native CANBUS/MCU bridge (NO Wi-Fi required)
+  useEffect(() => {
+    const syncCarTemp = () => {
+      const bridge = window.IgnisNativeBridge;
+      if (!bridge?.getCarTelemetry) return;
+      try {
+        const parsed = JSON.parse(bridge.getCarTelemetry()) as { outsideTempC?: number | null };
+        if (typeof parsed.outsideTempC === 'number' && Number.isFinite(parsed.outsideTempC)) {
+          setOutsideTempC(parsed.outsideTempC);
+        }
+      } catch {
+        // Ignore bridge parse errors
+      }
+    };
+    syncCarTemp();
+    const id = window.setInterval(syncCarTemp, 3000);
+    return () => window.clearInterval(id);
   }, []);
 
   // Poll Android Wi-Fi & Bluetooth status so left-rail icons stay white (connected) or gray (disconnected)
@@ -338,7 +370,9 @@ export default function App() {
   const stopTimeMsRef = useRef(stopTimeMs);
   const tripFuelExactRef = useRef(tripFuelLitersExact);
   const fuelSourceRef = useRef<FuelDataSource>(fuelSource);
-  const tripIdRef = useRef<string>(loadActiveDrive()?.tripId ?? `trip-${Date.now()}`);
+  const tripIdRef = useRef<string>(`trip-${Date.now()}`);
+  const lastArchivedTripIdRef = useRef<string | null>(null);
+  const finalizeCurrentTripRef = useRef<(() => void) | null>(null);
   const lastMonotonicRef = useRef<number>(getMonotonicNowMs());
   const lastResetMonoRef = useRef<number>(-10000);
 
@@ -358,19 +392,57 @@ export default function App() {
   tripFuelExactRef.current = tripFuelLitersExact;
   fuelSourceRef.current = fuelSource;
 
-  // Restore original trip start timestamp on mount if an active trip was saved
+  // On every car start: auto-archive any previous unfinished trip to history, then start fresh from ZERO
   useEffect(() => {
     const prev = loadActiveDrive();
-    if (prev && prev.startedAt > 0) {
-      sessionStartRef.current = prev.startedAt;
-      tripIdRef.current = prev.tripId;
+    if (prev && (prev.driveSec + prev.stopSec >= 5 || prev.tripFuelLitersExact >= 0.005)) {
+      const settings = fuelSettingsRef.current;
+      const entryId = `drv-${prev.tripId}`;
+      setDriveHistory((list) => {
+        if (list.some((item) => item.id === entryId)) return list;
+        const entry: DriveHistoryEntry = {
+          id: entryId,
+          startedAt: prev.startedAt,
+          endedAt: prev.savedAt || Date.now(),
+          driveSec: Math.floor(prev.driveTimeMs / 1000),
+          stopSec: Math.floor(prev.stopTimeMs / 1000),
+          driveTimeMs: prev.driveTimeMs,
+          stopTimeMs: prev.stopTimeMs,
+          litersUsed: prev.tripFuelLitersExact,
+          cost: prev.tripFuelLitersExact * settings.pricePerLiter,
+          currency: settings.currency,
+          pricePerLiter: settings.pricePerLiter,
+          fuelCalibrationFactor: settings.fuelCalibrationFactor,
+          fuelSource: prev.fuelSource ?? 'estimated',
+          driveMode: driveModeRef.current,
+        };
+        const next = [entry, ...list];
+        saveDriveHistory(next);
+        return next;
+      });
     }
+    clearActiveDrive();
+    tripIdRef.current = `trip-${Date.now()}`;
+    sessionStartRef.current = Date.now();
+    driveTimeMsRef.current = 0;
+    stopTimeMsRef.current = 0;
+    tripFuelExactRef.current = 0;
+    setDriveTimeMs(0);
+    setStopTimeMs(0);
+    setTripFuelLitersExact(0);
     lastMonotonicRef.current = getMonotonicNowMs();
   }, []);
 
   // Monotonic Drive/Stop state machine + exact Double fuel integrator
   useEffect(() => {
     const persistSnapshot = () => {
+      if (
+        driveTimeMsRef.current <= 0 &&
+        stopTimeMsRef.current <= 0 &&
+        tripFuelExactRef.current <= 0
+      ) {
+        return;
+      }
       saveActiveDrive({
         tripId: tripIdRef.current,
         startedAt: sessionStartRef.current,
@@ -384,6 +456,57 @@ export default function App() {
         savedAt: Date.now(),
       });
     };
+
+    const finalizeAndArchiveTrip = () => {
+      const curTripId = tripIdRef.current;
+      if (lastArchivedTripIdRef.current === curTripId) return;
+      const curDriveMs = driveTimeMsRef.current;
+      const curStopMs = stopTimeMsRef.current;
+      const curLitersExact = tripFuelExactRef.current;
+      const curDriveSec = Math.floor(curDriveMs / 1000);
+      const curStopSec = Math.floor(curStopMs / 1000);
+      if (curDriveSec + curStopSec < 5 && curLitersExact < 0.005) {
+        clearActiveDrive();
+        return;
+      }
+      lastArchivedTripIdRef.current = curTripId;
+      const settings = fuelSettingsRef.current;
+      const entryId = `drv-${curTripId}`;
+      const existing = loadDriveHistory();
+      if (!existing.some((item) => item.id === entryId)) {
+        const entry: DriveHistoryEntry = {
+          id: entryId,
+          startedAt: sessionStartRef.current,
+          endedAt: Date.now(),
+          driveSec: curDriveSec,
+          stopSec: curStopSec,
+          driveTimeMs: curDriveMs,
+          stopTimeMs: curStopMs,
+          litersUsed: curLitersExact,
+          cost: curLitersExact * settings.pricePerLiter,
+          currency: settings.currency,
+          pricePerLiter: settings.pricePerLiter,
+          fuelCalibrationFactor: settings.fuelCalibrationFactor,
+          fuelSource: fuelSourceRef.current,
+          driveMode: driveModeRef.current,
+        };
+        const next = [entry, ...existing];
+        saveDriveHistory(next);
+        setDriveHistory(next);
+      }
+      clearActiveDrive();
+      tripIdRef.current = `trip-${Date.now()}`;
+      sessionStartRef.current = Date.now();
+      driveTimeMsRef.current = 0;
+      stopTimeMsRef.current = 0;
+      tripFuelExactRef.current = 0;
+      setDriveTimeMs(0);
+      setStopTimeMs(0);
+      setTripFuelLitersExact(0);
+      lastMonotonicRef.current = getMonotonicNowMs();
+    };
+
+    finalizeCurrentTripRef.current = finalizeAndArchiveTrip;
 
     let tick = 0;
     lastMonotonicRef.current = getMonotonicNowMs();
@@ -483,13 +606,14 @@ export default function App() {
     };
 
     document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('pagehide', persistSnapshot);
-    window.addEventListener('beforeunload', persistSnapshot);
+    window.addEventListener('pagehide', finalizeAndArchiveTrip);
+    window.addEventListener('beforeunload', finalizeAndArchiveTrip);
     return () => {
+      finalizeCurrentTripRef.current = null;
       window.clearInterval(id);
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('pagehide', persistSnapshot);
-      window.removeEventListener('beforeunload', persistSnapshot);
+      window.removeEventListener('pagehide', finalizeAndArchiveTrip);
+      window.removeEventListener('beforeunload', finalizeAndArchiveTrip);
       persistSnapshot();
     };
   }, []);
@@ -692,36 +816,137 @@ export default function App() {
     [dsp, muted]
   );
 
-  // Initial load of persisted device MP3s + auto-start on boot
+  // Play standalone auto-start MP3 (separate from Music library)
+  const playStandaloneStartupAudio = useCallback(
+    async (allowChimeFallback = true): Promise<boolean> => {
+      const el = startupAudioRef.current;
+      const meta = startupAudioMetaRef.current;
+      if (meta && el) {
+        const blob = await getStartupAudioBlob();
+        if (blob) {
+          if (startupObjectUrlRef.current) {
+            URL.revokeObjectURL(startupObjectUrlRef.current);
+            startupObjectUrlRef.current = null;
+          }
+          const url = URL.createObjectURL(blob);
+          startupObjectUrlRef.current = url;
+          el.src = url;
+          el.volume = muted ? 0 : Math.min(1, Math.max(0, dsp.volume));
+          el.load();
+          try {
+            await audioEngine.resumeContext();
+            await el.play();
+            setIsStartupPlaying(true);
+            setStartupAutoplayBlocked(false);
+            return true;
+          } catch {
+            setIsStartupPlaying(false);
+            setStartupAutoplayBlocked(true);
+            return false;
+          }
+        }
+      }
+
+      if (typeof window !== 'undefined' && window.IgnisNativeBridge?.onBootComplete) {
+        try {
+          window.IgnisNativeBridge.onBootComplete(Boolean(prefs.autoPlayOnStart));
+          return true;
+        } catch {
+          // Fall through to chime fallback
+        }
+      }
+
+      if (allowChimeFallback && prefs.playChimeIfNoMp3) {
+        await audioEngine.playStartupChime(muted ? 0 : dsp.volume);
+        return true;
+      }
+      return false;
+    },
+    [dsp.volume, muted, prefs.autoPlayOnStart, prefs.playChimeIfNoMp3]
+  );
+
+  // Sync volume/mute on standalone startup audio element
+  useEffect(() => {
+    const el = startupAudioRef.current;
+    if (el) {
+      el.volume = muted ? 0 : Math.min(1, Math.max(0, dsp.volume));
+    }
+  }, [dsp.volume, muted]);
+
+  // Initial load of persisted device MP3s & standalone startup audio (DO NOT play during boot screen)
   useEffect(() => {
     let active = true;
     (async () => {
-      const stored = await listStoredTracks();
+      const [stored, savedStartup] = await Promise.all([
+        listStoredTracks(),
+        getStartupAudioMeta(),
+      ]);
       if (!active) return;
       setTracks(stored);
-
-      if (stored.length > 0 && !initialBootTriedRef.current) {
-        initialBootTriedRef.current = true;
-        const targetId =
-          prefs.startupTrackId && stored.some((t) => t.id === prefs.startupTrackId)
-            ? prefs.startupTrackId
-            : stored[0].id;
-        await loadAndPlayTrack(targetId, prefs.autoPlayOnStart);
-      }
+      setStartupAudio(savedStartup);
+      startupAudioMetaRef.current = savedStartup;
     })();
 
     return () => {
       active = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Cleanup blob URL on unmount
+  // Cleanup blob URLs on unmount
   useEffect(() => {
     return () => {
       if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
+      if (startupObjectUrlRef.current) URL.revokeObjectURL(startupObjectUrlRef.current);
     };
   }, []);
+
+  const handleImportStartupAudio = async (file?: File | null) => {
+    if (!file) return;
+    const isAudio =
+      file.type.startsWith('audio/') ||
+      /\.(mp3|m4a|wav|ogg|flac|aac)$/i.test(file.name);
+    if (!isAudio) {
+      showToast('Please select an MP3 or audio file');
+      return;
+    }
+    try {
+      const meta = await saveStartupAudioFile(file);
+      setStartupAudio(meta);
+      startupAudioMetaRef.current = meta;
+      setStartupAutoplayBlocked(false);
+      showToast(`Saved auto-start sound "${meta.name}"`);
+    } catch {
+      showToast('Could not save auto-start audio file');
+    }
+  };
+
+  const handleClearStartupAudio = async () => {
+    if (startupAudioRef.current) {
+      startupAudioRef.current.pause();
+      startupAudioRef.current.removeAttribute('src');
+    }
+    if (startupObjectUrlRef.current) {
+      URL.revokeObjectURL(startupObjectUrlRef.current);
+      startupObjectUrlRef.current = null;
+    }
+    await deleteStartupAudio().catch(() => {});
+    setStartupAudio(null);
+    startupAudioMetaRef.current = null;
+    setIsStartupPlaying(false);
+    setStartupAutoplayBlocked(false);
+    showToast('Auto-start sound removed');
+  };
+
+  const handlePreviewStartupAudio = async () => {
+    const el = startupAudioRef.current;
+    if (!el || !startupAudio) return;
+    if (!el.paused) {
+      el.pause();
+      setIsStartupPlaying(false);
+      return;
+    }
+    await playStandaloneStartupAudio(false);
+  };
 
   const handleImportFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList).filter(
@@ -744,22 +969,22 @@ export default function App() {
       }
     }
 
-    if (added.length === 0) return;
+    if (added.length === 0) {
+      showToast('Could not import selected audio file');
+      return;
+    }
 
     const updated = await listStoredTracks();
     setTracks(updated);
 
     if (!currentTrackId) {
-      await loadAndPlayTrack(added[0].id, true);
-      if (!prefs.startupTrackId) {
-        setPrefs((p) => ({ ...p, startupTrackId: added[0].id }));
-      }
+      await loadAndPlayTrack(added[0].id, false);
     }
 
     showToast(
       added.length === 1
-        ? `Saved "${added[0].name}" to device`
-        : `Saved ${added.length} MP3 tracks to device`
+        ? `Saved "${added[0].name}" to Music`
+        : `Saved ${added.length} MP3 tracks to Music`
     );
   };
 
@@ -771,7 +996,7 @@ export default function App() {
       if (tracks.length > 0) {
         await loadAndPlayTrack(tracks[0].id, true);
       } else {
-        await audioEngine.playStartupChime(muted ? 0 : dsp.volume);
+        // Keep file picker click synchronous to preserve browser/WebView user gesture
         fileInputRef.current?.click();
       }
       return;
@@ -821,12 +1046,6 @@ export default function App() {
       setCurrentTime(0);
       setDuration(0);
     }
-    if (prefs.startupTrackId === id) {
-      setPrefs((p) => ({
-        ...p,
-        startupTrackId: remaining[0]?.id || null,
-      }));
-    }
     showToast('Track removed');
   };
 
@@ -845,12 +1064,9 @@ export default function App() {
       setNavProgress(0);
       if (openGlobe) {
         setActiveTab('home');
-        showToast(`Route to ${route.label} ready · Tap Start Navigation`);
-      } else {
-        showToast(`Route to ${route.label} ready in globe`);
       }
     },
-    [showToast]
+    []
   );
 
   const handleBeginDrivingNavigation = useCallback(() => {
@@ -933,32 +1149,39 @@ export default function App() {
     showToast('Opening Google Maps');
   };
 
-  // Replay car ignition sequence + play stored startup MP3 (or chime)
+  // Replay car ignition sequence — sound plays ONLY AFTER the boot screen completes on main menu reveal
   const triggerCarStartSequence = async () => {
+    if (startupAudioRef.current && !startupAudioRef.current.paused) {
+      startupAudioRef.current.pause();
+      startupAudioRef.current.currentTime = 0;
+      setIsStartupPlaying(false);
+    }
+    setStartupAutoplayBlocked(false);
+    startupPendingRef.current = true;
     setActiveTab('home');
     setBootBanner(true);
-
-    const startupId =
-      prefs.startupTrackId && tracks.some((t) => t.id === prefs.startupTrackId)
-        ? prefs.startupTrackId
-        : tracks[0]?.id;
-
-    if (startupId && prefs.autoPlayOnStart) {
-      await loadAndPlayTrack(startupId, true);
-    } else if (prefs.playChimeIfNoMp3) {
-      await audioEngine.playStartupChime(muted ? 0 : dsp.volume);
-    }
   };
 
   const handleBootComplete = useCallback(() => {
     setBootBanner(false);
-  }, []);
+    if (!startupPendingRef.current) return;
+    startupPendingRef.current = false;
+
+    if (prefs.autoPlayOnStart) {
+      void playStandaloneStartupAudio(true);
+    } else if (typeof window !== 'undefined' && window.IgnisNativeBridge?.onBootComplete) {
+      try {
+        window.IgnisNativeBridge.onBootComplete(false);
+      } catch {
+        // Ignore bridge errors
+      }
+    }
+  }, [playStandaloneStartupAudio, prefs.autoPlayOnStart]);
 
   const handleBootInteract = useCallback(() => {
-    if (autoplayBlocked && currentTrackId) {
-      void loadAndPlayTrack(currentTrackId, true);
-    }
-  }, [autoplayBlocked, currentTrackId, loadAndPlayTrack]);
+    // Only unlock AudioContext during boot screen; never play sound until boot finishes
+    void audioEngine.resumeContext();
+  }, []);
 
   const formattedTime = now.toLocaleTimeString([], {
     hour: '2-digit',
@@ -1099,7 +1322,7 @@ export default function App() {
 
   return (
     <div className="camry-studio-canvas relative w-full h-full overflow-hidden text-[#f0f2f5] flex flex-col md:flex-row">
-      {/* Persistent audio element hooked to PT2313 Web Audio DSP */}
+      {/* Persistent audio element hooked to PT2313 Web Audio DSP (Music Library) */}
       <audio
         ref={audioRef}
         preload="auto"
@@ -1112,16 +1335,41 @@ export default function App() {
         onPause={() => setIsPlaying(false)}
       />
 
-      {/* Hidden local device MP3 file picker */}
+      {/* Dedicated standalone audio element for Auto-Start sound (separate from Music) */}
+      <audio
+        ref={startupAudioRef}
+        preload="auto"
+        onPlay={() => setIsStartupPlaying(true)}
+        onPause={() => setIsStartupPlaying(false)}
+        onEnded={() => setIsStartupPlaying(false)}
+      />
+
+      {/* Visually-hidden (sr-only, NOT display:none) MP3 pickers for Android WebView compatibility */}
       <input
+        id="ignis-music-file-input"
         ref={fileInputRef}
         type="file"
         accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac"
         multiple
-        className="hidden"
+        className="sr-only"
         onChange={(e) => {
-          if (e.target.files) {
+          if (e.target.files && e.target.files.length > 0) {
             void handleImportFiles(e.target.files);
+          }
+          e.target.value = '';
+        }}
+      />
+
+      <input
+        id="ignis-startup-file-input"
+        ref={startupFileInputRef}
+        type="file"
+        accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac"
+        className="sr-only"
+        onChange={(e) => {
+          const file = e.target.files?.[0] || null;
+          if (file) {
+            void handleImportStartupAudio(file);
           }
           e.target.value = '';
         }}
@@ -1161,8 +1409,18 @@ export default function App() {
           {activeTab === 'home' && (
             <div className="relative h-full w-full px-3 pt-4 pb-6 lg:pr-5 lg:pl-2 lg:py-4 flex flex-col lg:grid lg:grid-cols-12 gap-4 lg:gap-5 overflow-y-auto lg:overflow-hidden cockpit-scroll animate-cockpit-in">
 
-              {/* Browser autoplay gesture helper only shown if browser paused startup MP3 */}
-              {autoplayBlocked && currentTrack && (
+              {/* Browser autoplay gesture helper only shown if browser paused startup audio after boot */}
+              {startupAutoplayBlocked && startupAudio && (
+                <button
+                  type="button"
+                  onClick={() => void playStandaloneStartupAudio(false)}
+                  className="absolute top-3 left-2 z-30 inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-[#dfe3e8] text-[#15171b] text-xs font-semibold cursor-pointer shadow-lg"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>Tap to play {startupAudio.name}</span>
+                </button>
+              )}
+              {!startupAutoplayBlocked && autoplayBlocked && currentTrack && (
                 <button
                   type="button"
                   onClick={() => void handleTogglePlay()}
@@ -1343,25 +1601,11 @@ export default function App() {
 
                 {/* Bottom row: Split (Drive | Stop) | Split (Liters | Amount) | Outside Temp | Speed */}
                 <div className="w-full max-w-[740px] grid grid-cols-2 lg:grid-cols-12 gap-2 sm:gap-2.5 shrink-0 pb-1">
-                  {/* Split Cell 1: Drive Time | Stop Time — hold to reset journey */}
+                  {/* Split Cell 1: Drive Time | Stop Time — single tap opens Reset Journey popup */}
                   <button
                     type="button"
-                    onPointerDown={startDriveLongPress}
-                    onPointerUp={cancelDriveLongPress}
-                    onPointerLeave={cancelDriveLongPress}
-                    onPointerCancel={cancelDriveLongPress}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      setResetModalOpen(true);
-                    }}
-                    onClick={() => {
-                      if (driveLongPressTriggeredRef.current) {
-                        driveLongPressTriggeredRef.current = false;
-                        return;
-                      }
-                      showToast('Hold to reset journey');
-                    }}
-                    title="Auto-switches between Drive & Stop · Hold to reset journey"
+                    onClick={() => setResetModalOpen(true)}
+                    title="Auto-resets every car start · Tap to view or reset journey"
                     className="col-span-2 lg:col-span-4 dash-stat-pill hover:bg-white/[0.07] active:scale-[0.98] rounded-[20px] sm:rounded-[22px] px-2.5 py-2.5 flex items-stretch min-w-0 text-left transition-all cursor-pointer select-none"
                   >
                     <div className="flex-1 min-w-0 flex items-center justify-center sm:justify-start gap-1.5 pr-2">
@@ -1402,25 +1646,11 @@ export default function App() {
                     </div>
                   </button>
 
-                  {/* Split Cell 2: Petrol Used (L) | Amount (Currency, default QAR) — hold to edit price */}
+                  {/* Split Cell 2: Petrol Used (L) | Amount (Currency, default QAR) — single tap opens price dialog */}
                   <button
                     type="button"
-                    onPointerDown={startFuelLongPress}
-                    onPointerUp={cancelFuelLongPress}
-                    onPointerLeave={cancelFuelLongPress}
-                    onPointerCancel={cancelFuelLongPress}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      setFuelPriceModalOpen(true);
-                    }}
-                    onClick={() => {
-                      if (fuelLongPressTriggeredRef.current) {
-                        fuelLongPressTriggeredRef.current = false;
-                        return;
-                      }
-                      showToast('Hold to change petrol price & calibration');
-                    }}
-                    title="Hold to change price per liter, mode & calibration"
+                    onClick={() => setFuelPriceModalOpen(true)}
+                    title="Tap to change price per liter, mode & calibration"
                     className="col-span-2 lg:col-span-4 dash-stat-pill hover:bg-white/[0.07] active:scale-[0.98] rounded-[20px] sm:rounded-[22px] px-2.5 py-2.5 flex items-stretch min-w-0 text-left transition-all cursor-pointer select-none"
                   >
                     <div className="flex-1 min-w-0 flex items-center justify-center sm:justify-start gap-1.5 pr-2">
@@ -1561,24 +1791,15 @@ export default function App() {
             <MusicView
               tracks={tracks}
               currentTrackId={currentTrackId}
-              startupTrackId={prefs.startupTrackId}
-              autoPlayOnStart={prefs.autoPlayOnStart}
               isPlaying={isPlaying}
               currentTime={currentTime}
               duration={duration}
               muted={muted}
               volume={dsp.volume}
+              fileInputId="ignis-music-file-input"
               onAddFiles={(files) => void handleImportFiles(files)}
               onSelectTrack={(track) => void handleSelectTrack(track)}
-              onSetStartupTrack={(id) => {
-                setPrefs((p) => ({ ...p, startupTrackId: id }));
-                showToast('Set as car startup MP3');
-              }}
               onDeleteTrack={(id) => void handleDeleteTrack(id)}
-              onToggleAutoPlay={(enabled) =>
-                setPrefs((p) => ({ ...p, autoPlayOnStart: enabled }))
-              }
-              onOpenFilePicker={() => fileInputRef.current?.click()}
               onTogglePlay={() => void handleTogglePlay()}
               onPrev={() => void handleStepTrack(-1)}
               onNext={() => void handleStepTrack(1)}
@@ -1608,9 +1829,13 @@ export default function App() {
           {activeTab === 'settings' && (
             <SettingsView
               prefs={prefs}
-              tracks={tracks}
+              startupAudio={startupAudio}
+              isStartupPreviewPlaying={isStartupPlaying}
+              startupFileInputId="ignis-startup-file-input"
               updateState={updateState}
               onUpdatePrefs={setPrefs}
+              onClearStartupAudio={() => void handleClearStartupAudio()}
+              onPreviewStartupAudio={() => void handlePreviewStartupAudio()}
               onTriggerStartSequence={() => void triggerCarStartSequence()}
               onCheckUpdate={() => void runUpdateCheck(true)}
             />
@@ -1755,11 +1980,7 @@ export default function App() {
         <IgnisBootScreen
           onComplete={handleBootComplete}
           onUserInteract={handleBootInteract}
-          subtitle={
-            currentTrack
-              ? `Starting audio · ${currentTrack.name}`
-              : null
-          }
+          subtitle={null}
           durationMs={5200}
           reducedFx={prefs.ts7Optimized}
         />

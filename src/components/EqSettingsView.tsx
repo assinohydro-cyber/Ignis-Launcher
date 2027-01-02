@@ -3,11 +3,16 @@ import {
   Check,
   Copy,
   Download,
+  FolderPlus,
+  Pause,
+  Play,
   RotateCcw,
+  Trash2,
   Upload,
   Volume2,
 } from 'lucide-react';
 import {
+  CAR_PHOTO_SRC,
   DEFAULT_GLOBE_RENDER,
   DSP_PRESETS,
   DspSettings,
@@ -15,8 +20,8 @@ import {
   HARDWARE_INFO,
   LauncherPreferences,
   NavProvider,
-  StoredTrack,
 } from '../types/launcher';
+import { StartupAudioMeta, formatBytes, formatDuration } from '../utils/mp3Store';
 import {
   ANDROID_MANIFEST_XML,
   AUTO_UPDATER_KT,
@@ -211,18 +216,26 @@ export const EqView: React.FC<EqViewProps> = ({ dsp, onUpdateDsp }) => {
 
 interface SettingsViewProps {
   prefs: LauncherPreferences;
-  tracks: StoredTrack[];
+  startupAudio: StartupAudioMeta | null;
+  isStartupPreviewPlaying?: boolean;
+  startupFileInputId?: string;
   updateState: UpdateState;
   onUpdatePrefs: (next: LauncherPreferences) => void;
+  onClearStartupAudio: () => void;
+  onPreviewStartupAudio: () => void;
   onTriggerStartSequence: () => void;
   onCheckUpdate: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   prefs,
-  tracks,
+  startupAudio,
+  isStartupPreviewPlaying = false,
+  startupFileInputId = 'ignis-startup-file-input',
   updateState,
   onUpdatePrefs,
+  onClearStartupAudio,
+  onPreviewStartupAudio,
   onTriggerStartSequence,
   onCheckUpdate,
 }) => {
@@ -299,8 +312,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="divide-y divide-white/[0.07] border-y border-white/[0.07]">
             <label className="flex items-center justify-between gap-4 py-3.5 cursor-pointer">
               <div>
-                <div className="text-sm text-[#f4f7fb]">Auto-play MP3 on start</div>
-                <div className="text-xs text-white/45">Starts your stored audio when app opens</div>
+                <div className="text-sm text-[#f4f7fb]">Auto-play start sound</div>
+                <div className="text-xs text-white/45">
+                  Plays right after the boot screen when the main menu opens
+                </div>
               </div>
               <input
                 type="checkbox"
@@ -352,27 +367,70 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </label>
 
-            <div className="flex items-center justify-between gap-4 py-3.5">
-              <div>
-                <div className="text-sm text-[#f4f7fb]">Startup track</div>
-                <div className="text-xs text-white/45">Audio file played on ignition</div>
+            <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+              <div className="min-w-0">
+                <div className="text-sm text-[#f4f7fb]">Auto-start sound</div>
+                <div className="text-xs text-white/45">
+                  Separate MP3 played on main menu (after boot screen, not in Music)
+                </div>
               </div>
-              <select
-                value={prefs.startupTrackId || ''}
-                onChange={(e) =>
-                  onUpdatePrefs({ ...prefs, startupTrackId: e.target.value || null })
-                }
-                className="h-[40px] rounded-xl bg-white/[0.07] border border-white/[0.1] px-3 text-xs text-[#f4f7fb] max-w-[180px]"
-              >
-                <option value="" className="bg-[#0b0e14]">
-                  {tracks.length > 0 ? 'First imported MP3' : 'None imported'}
-                </option>
-                {tracks.map((t) => (
-                  <option key={t.id} value={t.id} className="bg-[#0b0e14]">
-                    {t.name}
-                  </option>
-                ))}
-              </select>
+
+              {!startupAudio ? (
+                <label
+                  htmlFor={startupFileInputId}
+                  role="button"
+                  tabIndex={0}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.14] text-xs font-medium text-[#f4f7fb] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap select-none transition-colors"
+                >
+                  <FolderPlus className="w-3.5 h-3.5 text-[#8fd0ff]" />
+                  <span>None imported</span>
+                </label>
+              ) : (
+                <div className="flex items-center gap-2 min-w-0 max-w-full">
+                  <div className="min-w-0 text-right hidden sm:block max-w-[170px]">
+                    <div className="text-xs font-medium text-[#f4f7fb] truncate">
+                      {startupAudio.name}
+                    </div>
+                    <div className="text-[10px] font-mono text-white/45 tabular-nums truncate">
+                      {startupAudio.duration > 0
+                        ? `${formatDuration(startupAudio.duration)} · `
+                        : ''}
+                      {formatBytes(startupAudio.size)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onPreviewStartupAudio}
+                    title={isStartupPreviewPlaying ? 'Stop preview' : 'Preview start sound'}
+                    aria-label={isStartupPreviewPlaying ? 'Stop preview' : 'Preview start sound'}
+                    className="w-10 h-10 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-[#8fd0ff] flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+                  >
+                    {isStartupPreviewPlaying ? (
+                      <Pause className="w-4 h-4 fill-current" />
+                    ) : (
+                      <Play className="w-4 h-4 fill-current translate-x-0.5" />
+                    )}
+                  </button>
+                  <label
+                    htmlFor={startupFileInputId}
+                    role="button"
+                    tabIndex={0}
+                    className="min-h-[40px] px-3 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.12] text-xs font-medium text-[#f4f7fb] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap select-none transition-colors shrink-0"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#8fd0ff]" />
+                    <span>Change</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={onClearStartupAudio}
+                    title="Remove start sound"
+                    aria-label="Remove start sound"
+                    className="w-10 h-10 rounded-xl bg-white/[0.05] hover:bg-red-500/20 text-white/55 hover:text-red-300 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -449,20 +507,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <span className="text-sm text-white/80">Vehicle photo</span>
               <div className="flex items-center gap-2">
                 <input
+                  id="ignis-vehicle-photo-input"
                   ref={photoInputRef}
                   type="file"
                   accept="image/*"
-                  className="hidden"
-                  onChange={(e) => handleCarPhotoChange(e.target.files?.[0])}
+                  className="sr-only"
+                  onChange={(e) => {
+                    handleCarPhotoChange(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
                 />
-                <button
-                  type="button"
-                  onClick={() => photoInputRef.current?.click()}
-                  className="min-h-[38px] px-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] text-xs font-medium text-[#f4f7fb] flex items-center gap-1.5 cursor-pointer"
+                <label
+                  htmlFor="ignis-vehicle-photo-input"
+                  role="button"
+                  tabIndex={0}
+                  className="min-h-[38px] px-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.13] text-xs font-medium text-[#f4f7fb] inline-flex items-center gap-1.5 cursor-pointer select-none"
                 >
                   <Upload className="w-3.5 h-3.5 text-[#8fd0ff]" />
                   <span>Change</span>
-                </button>
+                </label>
                 {prefs.customCarImage && (
                   <button
                     type="button"
@@ -477,70 +540,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </section>
 
-        {/* Hardware Info from attached screenshot + Automatic GitHub Updates + Android APK kit */}
+        {/* Right column: Car Photo -> Head-Unit Hardware Profile -> Version & Automatic Updates -> Android APK kit */}
         <section className="flex flex-col gap-5">
-          <div>
-            <div className="flex items-center justify-between gap-3 mb-2">
-              <h2 className="text-sm font-semibold text-[#f4f7fb]">
-                Version & Automatic Updates
-              </h2>
-              <span className="font-mono text-[11px] text-[#8fd0ff] tabular-nums">
-                {formatVersionLabel(updateState.currentVersion, updateState.currentBuild)} · {APP_CHANNEL}
-              </span>
-            </div>
-
-            <div className="flex flex-col gap-3 border-y border-white/[0.07] py-3.5 text-xs">
-              <label className="flex items-center justify-between gap-3 cursor-pointer">
-                <div>
-                  <div className="text-sm text-[#f4f7fb]">Auto-update from GitHub</div>
-                  <div className="text-[11px] text-white/45 mt-0.5">{updateStatusLabel}</div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={prefs.autoUpdateEnabled}
-                  onChange={(e) =>
-                    onUpdatePrefs({ ...prefs, autoUpdateEnabled: e.target.checked })
-                  }
-                  className="w-5 h-5 accent-[#8fd0ff] cursor-pointer shrink-0"
-                />
-              </label>
-
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={prefs.githubRepo}
-                  onChange={(e) =>
-                    onUpdatePrefs({ ...prefs, githubRepo: e.target.value })
-                  }
-                  placeholder="owner/ignis-launcher (optional)"
-                  aria-label="GitHub repository"
-                  className="flex-1 min-h-[38px] px-3 rounded-xl bg-white/[0.05] border border-white/[0.08] text-xs font-mono text-[#f4f7fb] placeholder:text-white/30"
-                />
-                <button
-                  type="button"
-                  onClick={onCheckUpdate}
-                  disabled={updateState.status === 'checking' || updateState.status === 'updating'}
-                  className="min-h-[38px] px-3.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-50 text-xs font-medium text-[#f4f7fb] whitespace-nowrap cursor-pointer"
-                >
-                  {updateState.status === 'checking' ? 'Checking…' : 'Check now'}
-                </button>
-              </div>
-
-              {updateState.lastCheckedAt && (
-                <div className="text-[11px] text-white/40 flex items-center justify-between gap-2">
-                  <span>
-                    Last checked{' '}
-                    {new Date(updateState.lastCheckedAt).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
-                  </span>
-                  {updateState.releaseNotes && (
-                    <span className="truncate max-w-[230px]">{updateState.releaseNotes}</span>
-                  )}
-                </div>
-              )}
-            </div>
+          {/* Vehicle photo card matching main screen */}
+          <div className="rounded-2xl bg-[#030304] border border-white/[0.08] overflow-hidden flex items-center justify-center px-3 py-2">
+            <img
+              src={prefs.customCarImage || CAR_PHOTO_SRC}
+              alt={prefs.vehicleLabel || 'Vehicle preview'}
+              className="w-full max-h-[170px] object-contain camry-stage-mask select-none"
+            />
           </div>
 
           <div>
@@ -602,6 +610,70 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   {HARDWARE_INFO.resolution}
                 </div>
               </div>
+            </div>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between gap-3 mb-2">
+              <h2 className="text-sm font-semibold text-[#f4f7fb]">
+                Version & Automatic Updates
+              </h2>
+              <span className="font-mono text-[11px] text-[#8fd0ff] tabular-nums">
+                {formatVersionLabel(updateState.currentVersion, updateState.currentBuild)} · {APP_CHANNEL}
+              </span>
+            </div>
+
+            <div className="flex flex-col gap-3 border-y border-white/[0.07] py-3.5 text-xs">
+              <label className="flex items-center justify-between gap-3 cursor-pointer">
+                <div>
+                  <div className="text-sm text-[#f4f7fb]">Auto-update from GitHub</div>
+                  <div className="text-[11px] text-white/45 mt-0.5">{updateStatusLabel}</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={prefs.autoUpdateEnabled}
+                  onChange={(e) =>
+                    onUpdatePrefs({ ...prefs, autoUpdateEnabled: e.target.checked })
+                  }
+                  className="w-5 h-5 accent-[#8fd0ff] cursor-pointer shrink-0"
+                />
+              </label>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={prefs.githubRepo}
+                  onChange={(e) =>
+                    onUpdatePrefs({ ...prefs, githubRepo: e.target.value })
+                  }
+                  placeholder="owner/ignis-launcher (optional)"
+                  aria-label="GitHub repository"
+                  className="flex-1 min-h-[38px] px-3 rounded-xl bg-white/[0.05] border border-white/[0.08] text-xs font-mono text-[#f4f7fb] placeholder:text-white/30"
+                />
+                <button
+                  type="button"
+                  onClick={onCheckUpdate}
+                  disabled={updateState.status === 'checking' || updateState.status === 'updating'}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-50 text-xs font-medium text-[#f4f7fb] whitespace-nowrap cursor-pointer"
+                >
+                  {updateState.status === 'checking' ? 'Checking…' : 'Check now'}
+                </button>
+              </div>
+
+              {updateState.lastCheckedAt && (
+                <div className="text-[11px] text-white/40 flex items-center justify-between gap-2">
+                  <span>
+                    Last checked{' '}
+                    {new Date(updateState.lastCheckedAt).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                  {updateState.releaseNotes && (
+                    <span className="truncate max-w-[230px]">{updateState.releaseNotes}</span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 

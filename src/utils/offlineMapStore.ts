@@ -158,8 +158,8 @@ export function loadStoredPackStates(): Record<string, StoredPackState> {
   const base: Record<string, StoredPackState> = {
     qatar: {
       status: 'installed',
-      tilesCount: 7306,
-      bytesApprox: 1248993,
+      tilesCount: 8075,
+      bytesApprox: 1438508,
       updatedAt: Date.now(),
     },
   };

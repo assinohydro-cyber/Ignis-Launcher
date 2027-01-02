@@ -552,7 +552,7 @@ export const NavView: React.FC<NavViewProps> = ({
                             {pack.region} ·{' '}
                             {isInstalled
                               ? pack.bundled
-                                ? '7,306 roads & 3D buildings · 1.2 MB'
+                                ? '8,075 roads & 3D buildings · 1.4 MB'
                                 : `${formatPackSize(state?.bytesApprox || 0)} saved`
                               : pack.estMb}
                           </div>

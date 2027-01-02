@@ -1,8 +1,8 @@
 {
-  "version": "1.0.23",
-  "build": 123,
+  "version": "1.0.26",
+  "build": 126,
   "channel": "stable",
-  "releaseDate": "2027-01-01",
-  "releaseNotes": "Changed the outermost launcher background from lifted gray to deep seamless obsidian black matching the Camry showroom photo edges so the rectangular box around the car disappears completely while keeping the globe, apps, and buttons unchanged.",
+  "releaseDate": "2027-01-02",
+  "releaseNotes": "Added missing real OpenStreetMap West Bay roads with lane counts to the bundled Qatar 3D map, upgraded the 3D driving camera to a close lane-level chase view with perspective dashed lane markings both with and without navigation, made nearby buildings translucent so roads and the vehicle arrow stay clear, and removed all on-screen calculating route overlays.",
   "githubRepo": ""
 }
