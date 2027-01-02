@@ -69,6 +69,7 @@ import {
 } from './utils/fuelStore';
 import {
   ConnectivityStatus,
+  base64ToFile,
   launchOfflineNavApp,
   openBluetoothScreen,
   openWifiScreen,
@@ -287,11 +288,23 @@ export default function App() {
       onCarShutdown: () => {
         finalizeCurrentTripRef.current?.();
       },
+      onNativeAudioPicked: (target, name, mimeType, base64Data) => {
+        try {
+          const file = base64ToFile(base64Data, name, mimeType || 'audio/mpeg');
+          if (target === 'startup') {
+            void handleImportStartupAudioRef.current?.(file);
+          } else {
+            void handleImportFilesRef.current?.([file]);
+          }
+        } catch {
+          showToast('Could not read selected audio file');
+        }
+      },
     };
     return () => {
       delete window.IgnisCarBridge;
     };
-  }, []);
+  }, [showToast]);
 
   // Poll car outside temperature directly from native CANBUS/MCU bridge (NO Wi-Fi required)
   useEffect(() => {
@@ -987,6 +1000,11 @@ export default function App() {
         : `Saved ${added.length} MP3 tracks to Music`
     );
   };
+
+  const handleImportFilesRef = useRef<((fileList: FileList | File[]) => Promise<void>) | null>(null);
+  const handleImportStartupAudioRef = useRef<((file?: File | null) => Promise<void>) | null>(null);
+  handleImportFilesRef.current = handleImportFiles;
+  handleImportStartupAudioRef.current = handleImportStartupAudio;
 
   const currentTrack = tracks.find((t) => t.id === currentTrackId) || null;
 
@@ -1809,6 +1827,7 @@ export default function App() {
                 setMuted(false);
                 setDsp((prev) => ({ ...prev, volume: v }));
               }}
+              onToast={showToast}
             />
           )}
 
@@ -1831,13 +1850,14 @@ export default function App() {
               prefs={prefs}
               startupAudio={startupAudio}
               isStartupPreviewPlaying={isStartupPlaying}
-              startupFileInputId="ignis-startup-file-input"
               updateState={updateState}
               onUpdatePrefs={setPrefs}
               onClearStartupAudio={() => void handleClearStartupAudio()}
+              onImportStartupFile={(file) => void handleImportStartupAudio(file)}
               onPreviewStartupAudio={() => void handlePreviewStartupAudio()}
               onTriggerStartSequence={() => void triggerCarStartSequence()}
               onCheckUpdate={() => void runUpdateCheck(true)}
+              onToast={showToast}
             />
           )}
           {activeTab === 'apps' && (

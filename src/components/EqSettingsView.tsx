@@ -4,12 +4,14 @@ import {
   Copy,
   Download,
   FolderPlus,
+  HardDrive,
   Pause,
   Play,
   RotateCcw,
   Trash2,
   Upload,
   Volume2,
+  X,
 } from 'lucide-react';
 import {
   CAR_PHOTO_SRC,
@@ -32,6 +34,13 @@ import {
 } from '../utils/androidLauncherKit';
 import { APP_CHANNEL, formatVersionLabel } from '../config/version';
 import { UpdateState } from '../utils/autoUpdater';
+import {
+  DeviceAudioFile,
+  fetchDeviceAudioFiles,
+  getNativeBridge,
+  readDeviceAudioAsFile,
+  triggerNativeAudioPicker,
+} from '../utils/carBridge';
 
 interface EqViewProps {
   dsp: DspSettings;
@@ -222,25 +231,74 @@ interface SettingsViewProps {
   updateState: UpdateState;
   onUpdatePrefs: (next: LauncherPreferences) => void;
   onClearStartupAudio: () => void;
+  onImportStartupFile?: (file: File) => void;
   onPreviewStartupAudio: () => void;
   onTriggerStartSequence: () => void;
   onCheckUpdate: () => void;
+  onToast?: (msg: string) => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   prefs,
   startupAudio,
   isStartupPreviewPlaying = false,
-  startupFileInputId = 'ignis-startup-file-input',
   updateState,
   onUpdatePrefs,
   onClearStartupAudio,
+  onImportStartupFile,
   onPreviewStartupAudio,
   onTriggerStartSequence,
   onCheckUpdate,
+  onToast,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [showDevicePicker, setShowDevicePicker] = useState(false);
+  const [deviceFiles, setDeviceFiles] = useState<DeviceAudioFile[]>([]);
+  const [pickingId, setPickingId] = useState<string | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const hasNativePicker = Boolean(getNativeBridge()?.pickAudioFileNative);
+  const hasDeviceScanner = Boolean(getNativeBridge()?.listDeviceAudioFiles);
+
+  const handleOpenDevicePicker = () => {
+    const res = fetchDeviceAudioFiles();
+    setDeviceFiles(res.files);
+    setShowDevicePicker(true);
+    if (res.files.length === 0) {
+      onToast?.('No MP3 files found in device Music or Download folders');
+    }
+  };
+
+  const handlePickDeviceStartupFile = (item: DeviceAudioFile) => {
+    setPickingId(item.id);
+    window.setTimeout(() => {
+      const file = readDeviceAudioAsFile(item);
+      setPickingId(null);
+      if (file) {
+        onImportStartupFile?.(file);
+        setShowDevicePicker(false);
+      } else {
+        onToast?.(`Could not read "${item.name}"`);
+      }
+    }, 20);
+  };
+
+  const handleStartupNativeClick = (e: React.MouseEvent) => {
+    if (hasNativePicker) {
+      const ok = triggerNativeAudioPicker('startup');
+      if (ok) {
+        e.preventDefault();
+        return;
+      }
+    }
+  };
+
+  const handleStartupDirectChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      onImportStartupFile?.(file);
+    }
+    e.target.value = '';
+  };
 
   const copySnippet = async (id: string, text: string) => {
     try {
@@ -376,15 +434,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               {!startupAudio ? (
-                <label
-                  htmlFor={startupFileInputId}
-                  role="button"
-                  tabIndex={0}
-                  className="min-h-[40px] px-3.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.14] text-xs font-medium text-[#f4f7fb] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap select-none transition-colors"
-                >
-                  <FolderPlus className="w-3.5 h-3.5 text-[#8fd0ff]" />
-                  <span>None imported</span>
-                </label>
+                <div className="flex items-center gap-2">
+                  {hasDeviceScanner && (
+                    <button
+                      type="button"
+                      onClick={handleOpenDevicePicker}
+                      className="min-h-[40px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.14] border border-white/[0.12] text-xs font-medium text-[#f4f7fb] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                    >
+                      <HardDrive className="w-3.5 h-3.5 text-[#8fd0ff]" />
+                      <span>Browse</span>
+                    </button>
+                  )}
+                  <div className="relative min-h-[40px] px-3.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.14] text-xs font-medium text-[#f4f7fb] inline-flex items-center gap-2 cursor-pointer whitespace-nowrap select-none transition-colors overflow-hidden">
+                    <FolderPlus className="w-3.5 h-3.5 text-[#8fd0ff] pointer-events-none" />
+                    <span className="pointer-events-none">None imported</span>
+                    <input
+                      type="file"
+                      accept="audio/*"
+                      aria-label="Select auto-start sound MP3"
+                      onClick={handleStartupNativeClick}
+                      onChange={handleStartupDirectChange}
+                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                    />
+                  </div>
+                </div>
               ) : (
                 <div className="flex items-center gap-2 min-w-0 max-w-full">
                   <div className="min-w-0 text-right hidden sm:block max-w-[170px]">
@@ -411,15 +484,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <Play className="w-4 h-4 fill-current translate-x-0.5" />
                     )}
                   </button>
-                  <label
-                    htmlFor={startupFileInputId}
-                    role="button"
-                    tabIndex={0}
-                    className="min-h-[40px] px-3 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.12] text-xs font-medium text-[#f4f7fb] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap select-none transition-colors shrink-0"
-                  >
-                    <Upload className="w-3.5 h-3.5 text-[#8fd0ff]" />
-                    <span>Change</span>
-                  </label>
+                  {hasDeviceScanner && (
+                    <button
+                      type="button"
+                      onClick={handleOpenDevicePicker}
+                      title="Browse device storage"
+                      className="w-10 h-10 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-[#8fd0ff] flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+                    >
+                      <HardDrive className="w-4 h-4" />
+                    </button>
+                  )}
+                  <div className="relative min-h-[40px] px-3 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.12] text-xs font-medium text-[#f4f7fb] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap select-none transition-colors shrink-0 overflow-hidden">
+                    <Upload className="w-3.5 h-3.5 text-[#8fd0ff] pointer-events-none" />
+                    <span className="pointer-events-none">Change</span>
+                    <input
+                      type="file"
+                      accept="audio/*"
+                      aria-label="Change auto-start sound MP3"
+                      onClick={handleStartupNativeClick}
+                      onChange={handleStartupDirectChange}
+                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                    />
+                  </div>
                   <button
                     type="button"
                     onClick={onClearStartupAudio}
@@ -432,6 +518,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               )}
             </div>
+
+            {showDevicePicker && (
+              <div className="py-3 flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[#8fd0ff]">
+                    Select startup audio from device ({deviceFiles.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowDevicePicker(false)}
+                    className="text-white/50 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="max-h-[180px] overflow-y-auto cockpit-scroll divide-y divide-white/[0.06] rounded-xl bg-white/[0.03] px-3">
+                  {deviceFiles.length === 0 ? (
+                    <div className="py-4 text-center text-xs text-white/45">
+                      No audio files found in Music or Download folders.
+                    </div>
+                  ) : (
+                    deviceFiles.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        disabled={pickingId === item.id}
+                        onClick={() => handlePickDeviceStartupFile(item)}
+                        className="w-full py-2 flex items-center justify-between gap-2 text-left hover:bg-white/[0.04] cursor-pointer"
+                      >
+                        <span className="text-xs text-[#f4f7fb] truncate">{item.name}</span>
+                        <span className="text-[10px] font-mono text-[#8fd0ff] shrink-0">
+                          {pickingId === item.id ? 'Saving…' : 'Use'}
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           <h2 className="text-sm font-semibold text-[#f4f7fb] pt-2">

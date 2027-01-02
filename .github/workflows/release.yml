@@ -338,6 +338,10 @@ jobs:
               <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
               <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
                   <package android:name="com.google.android.apps.youtube.kids" />
                   <package android:name="com.google.android.apps.maps" />
                   <package android:name="com.waze" />
@@ -709,6 +713,8 @@ jobs:
               private var startupPlayer: MediaPlayer? = null
               private var filePathCallback: ValueCallback<Array<Uri>>? = null
               private val FILE_CHOOSER_REQUEST = 4002
+              private val NATIVE_AUDIO_PICK_MUSIC = 4003
+              private val NATIVE_AUDIO_PICK_STARTUP = 4004
               private val bgColor = Color.parseColor("#000000")
               private var canbusTempReceiver: android.content.BroadcastReceiver? = null
               private var shutdownReceiver: android.content.BroadcastReceiver? = null
@@ -806,49 +812,192 @@ jobs:
                   }
 
                   @JavascriptInterface
+                  fun listDeviceAudioFiles(): String {
+                      val list = JSONArray()
+                      val seenPaths = HashSet<String>()
+                      val audioExts = setOf("mp3", "m4a", "wav", "ogg", "flac", "aac", "opus")
+                      try {
+                          val uri = android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                          val proj = arrayOf(
+                              android.provider.MediaStore.Audio.Media._ID,
+                              android.provider.MediaStore.Audio.Media.DISPLAY_NAME,
+                              android.provider.MediaStore.Audio.Media.SIZE,
+                              android.provider.MediaStore.Audio.Media.DURATION,
+                              android.provider.MediaStore.Audio.Media.MIME_TYPE,
+                              android.provider.MediaStore.Audio.Media.DATA
+                          )
+                          val cursor = contentResolver.query(
+                              uri,
+                              proj,
+                              null,
+                              null,
+                              "\${android.provider.MediaStore.Audio.Media.DATE_MODIFIED} DESC"
+                          )
+                          cursor?.use { c ->
+                              val idCol = c.getColumnIndex(android.provider.MediaStore.Audio.Media._ID)
+                              val nameCol = c.getColumnIndex(android.provider.MediaStore.Audio.Media.DISPLAY_NAME)
+                              val sizeCol = c.getColumnIndex(android.provider.MediaStore.Audio.Media.SIZE)
+                              val durCol = c.getColumnIndex(android.provider.MediaStore.Audio.Media.DURATION)
+                              val mimeCol = c.getColumnIndex(android.provider.MediaStore.Audio.Media.MIME_TYPE)
+                              val dataCol = c.getColumnIndex(android.provider.MediaStore.Audio.Media.DATA)
+                              var count = 0
+                              while (c.moveToNext() && count < 120) {
+                                  val id = if (idCol >= 0) c.getLong(idCol) else continue
+                                  val name = (if (nameCol >= 0) c.getString(nameCol) else null) ?: "track_\$id.mp3"
+                                  val size = if (sizeCol >= 0) c.getLong(sizeCol) else 0L
+                                  val durMs = if (durCol >= 0) c.getLong(durCol) else 0L
+                                  val mime = (if (mimeCol >= 0) c.getString(mimeCol) else null) ?: "audio/mpeg"
+                                  val rawPath = if (dataCol >= 0) c.getString(dataCol) else null
+                                  val contentUri = android.content.ContentUris.withAppendedId(uri, id).toString()
+                                  val key = rawPath ?: contentUri
+                                  if (!seenPaths.add(key)) continue
+                                  val folder = rawPath?.let { File(it).parentFile?.name } ?: "Media"
+                                  list.put(JSONObject().apply {
+                                      put("id", contentUri)
+                                      put("name", name)
+                                      put("pathOrUri", contentUri)
+                                      put("size", size)
+                                      put("durationSec", (durMs / 1000L).toDouble())
+                                      put("mimeType", mime)
+                                      put("folder", folder)
+                                  })
+                                  count++
+                              }
+                          }
+                      } catch (_: Exception) {}
+
+                      // Direct folder fallback for Topway TS7 ROMs where MediaStore hasn't indexed USB/SD MP3s yet
+                      val roots = listOf(
+                          Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+                          Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                          File("/sdcard/Music"),
+                          File("/sdcard/Download"),
+                          File("/sdcard/MP3"),
+                          File("/sdcard/Audio"),
+                          File("/sdcard")
+                      )
+                      for (root in roots) {
+                          try {
+                              if (!root.exists() || !root.isDirectory || !root.canRead()) continue
+                              val children = root.listFiles() ?: continue
+                              for (f in children) {
+                                  if (!f.isFile || !f.canRead()) continue
+                                  val ext = f.extension.lowercase()
+                                  if (ext !in audioExts) continue
+                                  val path = f.absolutePath
+                                  if (!seenPaths.add(path)) continue
+                                  list.put(JSONObject().apply {
+                                      put("id", path)
+                                      put("name", f.name)
+                                      put("pathOrUri", path)
+                                      put("size", f.length())
+                                      put("durationSec", 0.0)
+                                      put("mimeType", mimeTypeForPath(f.name))
+                                      put("folder", root.name)
+                                  })
+                              }
+                          } catch (_: Exception) {}
+                      }
+                      return list.toString()
+                  }
+
+                  @JavascriptInterface
+                  fun readDeviceAudioBase64(pathOrUri: String): String {
+                      return try {
+                          val bytes = readBytesFromPathOrUri(pathOrUri, maxBytes = 25 * 1024 * 1024) ?: return ""
+                          Base64.encodeToString(bytes, Base64.NO_WRAP)
+                      } catch (_: Exception) {
+                          ""
+                      }
+                  }
+
+                  @JavascriptInterface
+                  fun pickAudioFileNative(target: String): Boolean {
+                      val reqCode = if (target == "startup") NATIVE_AUDIO_PICK_STARTUP else NATIVE_AUDIO_PICK_MUSIC
+                      return try {
+                          runOnUiThread {
+                              val getContent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                                  addCategory(Intent.CATEGORY_OPENABLE)
+                                  type = "audio/*"
+                              }
+                              val openDoc = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                  addCategory(Intent.CATEGORY_OPENABLE)
+                                  type = "audio/*"
+                              }
+                              try {
+                                  startActivityForResult(Intent.createChooser(openDoc, "Select MP3 audio"), reqCode)
+                              } catch (_: Exception) {
+                                  try {
+                                      startActivityForResult(Intent.createChooser(getContent, "Select MP3 audio"), reqCode)
+                                  } catch (_: Exception) {}
+                              }
+                          }
+                          true
+                      } catch (_: Exception) {
+                          false
+                      }
+                  }
+
+                  @JavascriptInterface
                   fun getInstalledApps(): String {
                       val list = JSONArray()
-                      try {
-                          val pm = packageManager
-                          val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
-                              addCategory(Intent.CATEGORY_LAUNCHER)
-                          }
-                          val resolved = pm.queryIntentActivities(mainIntent, 0)
-                          val seen = HashSet<String>()
-                          for (ri in resolved) {
-                              val pkg = ri.activityInfo?.packageName ?: continue
-                              if (pkg == packageName || !seen.add(pkg)) continue
-                              val label = try {
-                                  ri.loadLabel(pm).toString()
-                              } catch (_: Exception) {
-                                  pkg
-                              }
-                              val isSystem = try {
-                                  (ri.activityInfo.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-                              } catch (_: Exception) {
-                                  false
-                              }
-                              var iconBase64 = ""
+                      val seen = HashSet<String>()
+                      val pm = packageManager
+
+                      fun appendApp(pkg: String, label: String, isSystem: Boolean, iconDrawable: android.graphics.drawable.Drawable?) {
+                          if (pkg == packageName || !seen.add(pkg)) return
+                          var iconBase64 = ""
+                          if (iconDrawable != null) {
                               try {
-                                  val drawable = ri.loadIcon(pm)
                                   val size = 72
                                   val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
                                   val canvas = Canvas(bmp)
-                                  drawable.setBounds(0, 0, size, size)
-                                  drawable.draw(canvas)
+                                  iconDrawable.setBounds(0, 0, size, size)
+                                  iconDrawable.draw(canvas)
                                   val baos = ByteArrayOutputStream()
                                   bmp.compress(Bitmap.CompressFormat.PNG, 82, baos)
                                   iconBase64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
                                   bmp.recycle()
                               } catch (_: Exception) {}
-                              list.put(JSONObject().apply {
-                                  put("packageName", pkg)
-                                  put("label", label)
-                                  put("isSystem", isSystem)
-                                  if (iconBase64.isNotEmpty()) put("iconBase64", iconBase64)
-                              })
+                          }
+                          list.put(JSONObject().apply {
+                              put("packageName", pkg)
+                              put("label", label)
+                              put("isSystem", isSystem)
+                              if (iconBase64.isNotEmpty()) put("iconBase64", iconBase64)
+                          })
+                      }
+
+                      try {
+                          val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+                              addCategory(Intent.CATEGORY_LAUNCHER)
+                          }
+                          val resolved = pm.queryIntentActivities(mainIntent, 0)
+                          for (ri in resolved) {
+                              val pkg = ri.activityInfo?.packageName ?: continue
+                              val label = try { ri.loadLabel(pm).toString() } catch (_: Exception) { pkg }
+                              val isSystem = try {
+                                  (ri.activityInfo.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                              } catch (_: Exception) { false }
+                              val icon = try { ri.loadIcon(pm) } catch (_: Exception) { null }
+                              appendApp(pkg, label, isSystem, icon)
                           }
                       } catch (_: Exception) {}
+
+                      // Fallback scan so OEM car apps missed by queryIntentActivities still appear
+                      try {
+                          val apps = pm.getInstalledApplications(0)
+                          for (ai in apps) {
+                              val pkg = ai.packageName ?: continue
+                              if (seen.contains(pkg) || pkg == packageName) continue
+                              if (pm.getLaunchIntentForPackage(pkg) == null) continue
+                              val label = try { pm.getApplicationLabel(ai).toString() } catch (_: Exception) { pkg }
+                              val isSystem = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                              val icon = try { pm.getApplicationIcon(ai) } catch (_: Exception) { null }
+                              appendApp(pkg, label, isSystem, icon)
+                          }
+                      } catch (_: Exception) {}
+
                       return list.toString()
                   }
 
@@ -1241,6 +1390,43 @@ jobs:
                   super.onPause()
               }
 
+              private fun readBytesFromPathOrUri(pathOrUri: String, maxBytes: Int): ByteArray? {
+                  val input = if (pathOrUri.startsWith("content://") || pathOrUri.startsWith("file://")) {
+                      contentResolver.openInputStream(Uri.parse(pathOrUri))
+                  } else {
+                      val f = File(pathOrUri)
+                      if (f.exists() && f.canRead()) f.inputStream() else null
+                  } ?: return null
+                  return input.use { stream ->
+                      val out = ByteArrayOutputStream()
+                      val buf = ByteArray(16 * 1024)
+                      var total = 0
+                      while (true) {
+                          val read = stream.read(buf)
+                          if (read <= 0) break
+                          total += read
+                          if (total > maxBytes) return null
+                          out.write(buf, 0, read)
+                      }
+                      out.toByteArray()
+                  }
+              }
+
+              private fun getDisplayNameForUri(uri: Uri): String {
+                  try {
+                      contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                          if (c.moveToFirst()) {
+                              val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                              if (idx >= 0) {
+                                  val nm = c.getString(idx)
+                                  if (!nm.isNullOrBlank()) return nm
+                              }
+                          }
+                      }
+                  } catch (_: Exception) {}
+                  return uri.lastPathSegment?.substringAfterLast('/') ?: "audio.mp3"
+              }
+
               override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
                   super.onActivityResult(requestCode, resultCode, data)
                   if (requestCode == FILE_CHOOSER_REQUEST) {
@@ -1259,6 +1445,38 @@ jobs:
                           null
                       }
                       callback.onReceiveValue(results)
+                  } else if (requestCode == NATIVE_AUDIO_PICK_MUSIC || requestCode == NATIVE_AUDIO_PICK_STARTUP) {
+                      if (resultCode != Activity.RESULT_OK || data == null) return
+                      val target = if (requestCode == NATIVE_AUDIO_PICK_STARTUP) "startup" else "music"
+                      val uris = mutableListOf<Uri>()
+                      val clip = data.clipData
+                      if (clip != null && clip.itemCount > 0) {
+                          for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri)
+                      } else if (data.data != null) {
+                          uris.add(data.data!!)
+                      }
+                      for (pickedUri in uris) {
+                          kotlin.concurrent.thread {
+                              try {
+                                  val bytes = readBytesFromPathOrUri(pickedUri.toString(), maxBytes = 25 * 1024 * 1024) ?: return@thread
+                                  val name = getDisplayNameForUri(pickedUri)
+                                  val mime = contentResolver.getType(pickedUri) ?: mimeTypeForPath(name)
+                                  val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                                  val qTarget = JSONObject.quote(target)
+                                  val qName = JSONObject.quote(name)
+                                  val qMime = JSONObject.quote(mime)
+                                  val qB64 = JSONObject.quote(b64)
+                                  if (::webView.isInitialized) {
+                                      webView.post {
+                                          webView.evaluateJavascript(
+                                              "window.IgnisCarBridge && window.IgnisCarBridge.onNativeAudioPicked && window.IgnisCarBridge.onNativeAudioPicked(\$qTarget, \$qName, \$qMime, \$qB64);",
+                                              null
+                                          )
+                                      }
+                                  }
+                              } catch (_: Exception) {}
+                          }
+                      }
                   }
               }
 

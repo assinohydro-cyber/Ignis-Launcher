@@ -18,6 +18,16 @@ export interface InstalledSystemApp {
   isSystem?: boolean;
 }
 
+export interface DeviceAudioFile {
+  id: string;
+  name: string;
+  pathOrUri: string;
+  size: number;
+  durationSec: number;
+  mimeType: string;
+  folder?: string;
+}
+
 export interface IgnisNativeBridgeApi {
   onRouteChanged?: (label: string, distanceKm: number, etaMin: number) => void;
   onNavigationStopped?: () => void;
@@ -25,6 +35,9 @@ export interface IgnisNativeBridgeApi {
   onBootComplete?: (playNativeFallback: boolean) => void;
   getDeviceInfo?: () => string;
   getInstalledApps?: () => string;
+  listDeviceAudioFiles?: () => string;
+  readDeviceAudioBase64?: (pathOrUri: string) => string;
+  pickAudioFileNative?: (target: 'music' | 'startup') => boolean;
   launchApp?: (packageName: string) => boolean;
   launchAppInBounds?: (
     packageName: string,
@@ -69,6 +82,7 @@ interface IgnisCarBridgeGlobal {
   updateVehicle: (payload: VehicleTelemetryPayload) => void;
   updateConnectivity: (payload: Partial<ConnectivityStatus>) => void;
   onCarShutdown?: () => void;
+  onNativeAudioPicked?: (target: string, name: string, mimeType: string, base64Data: string) => void;
 }
 
 declare global {
@@ -86,6 +100,68 @@ export const OSMAND_PACKAGES = ['net.osmand.plus', 'net.osmand'];
 export function getNativeBridge(): IgnisNativeBridgeApi | null {
   if (typeof window === 'undefined') return null;
   return window.IgnisNativeBridge ?? null;
+}
+
+export function fetchDeviceAudioFiles(): {
+  files: DeviceAudioFile[];
+  nativeAvailable: boolean;
+} {
+  const bridge = getNativeBridge();
+  if (!bridge?.listDeviceAudioFiles) {
+    return { files: [], nativeAvailable: false };
+  }
+  try {
+    const raw = bridge.listDeviceAudioFiles();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return { files: [], nativeAvailable: true };
+    const clean: DeviceAudioFile[] = parsed
+      .filter((item) => item && typeof item.name === 'string' && typeof item.pathOrUri === 'string')
+      .map((item, idx) => ({
+        id: String(item.id || item.pathOrUri || idx),
+        name: String(item.name),
+        pathOrUri: String(item.pathOrUri),
+        size: Number(item.size) || 0,
+        durationSec: Number(item.durationSec) || 0,
+        mimeType: String(item.mimeType || 'audio/mpeg'),
+        folder: typeof item.folder === 'string' ? item.folder : undefined,
+      }));
+    return { files: clean, nativeAvailable: true };
+  } catch {
+    return { files: [], nativeAvailable: true };
+  }
+}
+
+export function base64ToFile(base64Data: string, name: string, mimeType: string): File {
+  const cleanB64 = base64Data.includes(',') ? base64Data.split(',')[1] : base64Data;
+  const binStr = window.atob(cleanB64);
+  const len = binStr.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binStr.charCodeAt(i);
+  }
+  return new File([bytes], name, { type: mimeType || 'audio/mpeg' });
+}
+
+export function readDeviceAudioAsFile(item: DeviceAudioFile): File | null {
+  const bridge = getNativeBridge();
+  if (!bridge?.readDeviceAudioBase64) return null;
+  try {
+    const b64 = bridge.readDeviceAudioBase64(item.pathOrUri);
+    if (!b64 || b64.length < 16) return null;
+    return base64ToFile(b64, item.name, item.mimeType || 'audio/mpeg');
+  } catch {
+    return null;
+  }
+}
+
+export function triggerNativeAudioPicker(target: 'music' | 'startup'): boolean {
+  const bridge = getNativeBridge();
+  if (!bridge?.pickAudioFileNative) return false;
+  try {
+    return Boolean(bridge.pickAudioFileNative(target));
+  } catch {
+    return false;
+  }
 }
 
 export function fetchInstalledSystemApps(): {

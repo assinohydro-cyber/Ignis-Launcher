@@ -58,6 +58,13 @@ export const AppsView: React.FC<AppsViewProps> = ({
 
   useEffect(() => {
     loadApps();
+    // Retry briefly in case Android WebView injects IgnisNativeBridge right after mount
+    const t1 = window.setTimeout(loadApps, 400);
+    const t2 = window.setTimeout(loadApps, 1200);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
   }, [loadApps]);
 
   const filteredApps = useMemo(() => {
@@ -87,7 +94,7 @@ export const AppsView: React.FC<AppsViewProps> = ({
           <p className="text-xs text-white/55 mt-1 font-mono tabular-nums">
             {nativeAvailable
               ? `${apps.length} installed Android ${apps.length === 1 ? 'app' : 'apps'}`
-              : 'Installed Android apps load automatically on the car head unit'}
+              : 'Requires installed Ignis Launcher APK (not browser/WebAPK mode)'}
           </p>
         </div>
 
@@ -141,12 +148,13 @@ export const AppsView: React.FC<AppsViewProps> = ({
             <Smartphone className="w-7 h-7" />
           </div>
           <div className="font-display text-lg font-medium text-[#f4f7fb]">
-            Android System Apps Drawer
+            Install the Ignis Launcher APK for System Apps
           </div>
           <p className="text-xs text-white/55 max-w-md leading-relaxed">
-            When running on your car head unit, this screen automatically displays every installed
-            Android app with its real icon so you can launch any system app directly. Launcher
-            settings now open from the gear icon at the bottom of the left sidebar.
+            This screen is currently running in browser / WebAPK mode, which Android blocks from
+            reading installed apps and head-unit storage directly. Open the latest installed Ignis
+            Launcher APK build (v1.0.27) on your car screen to load every installed system app,
+            browse local MP3 storage, and read car temperature automatically.
           </p>
           <button
             type="button"

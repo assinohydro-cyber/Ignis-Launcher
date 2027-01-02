@@ -1,8 +1,8 @@
 {
-  "version": "1.0.26",
-  "build": 126,
+  "version": "1.0.27",
+  "build": 127,
   "channel": "stable",
   "releaseDate": "2027-01-02",
-  "releaseNotes": "Added missing real OpenStreetMap West Bay roads with lane counts to the bundled Qatar 3D map, upgraded the 3D driving camera to a close lane-level chase view with perspective dashed lane markings both with and without navigation, made nearby buildings translucent so roads and the vehicle arrow stay clear, and removed all on-screen calculating route overlays.",
+  "releaseNotes": "Redesigned the speedometer into a sleek single-ring outer border dial (0–240 KM/H with no inner circle and no line through the 0 readout), replaced hidden MP3 inputs with direct overlaid file inputs plus a native Android Device Storage audio scanner/picker for Music and Auto-start sound, and expanded Android system app discovery with clear APK vs browser mode feedback.",
   "githubRepo": ""
 }
